@@ -150,6 +150,8 @@ def test_closed_loop_markout_calibration_and_queue_behavior() -> None:
     agent.on_step(_make_snapshot(timestamp=8, bid_ticks=9948, ask_ticks=9952), acc)
     assert agent._own_markout_ewma < -0.10
     assert agent._markout_spread_mult > 1.0
+    agent.on_step(_make_snapshot(timestamp=18, bid_ticks=9940, ask_ticks=9944), acc)
+    assert agent._own_markout_15_ewma < -0.10
 
 
 def test_fee_floor_and_end_of_round_flattening() -> None:

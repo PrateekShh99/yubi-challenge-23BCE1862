@@ -14,7 +14,7 @@ Operators execute end-to-end validation via one command (`python run.py`) or liv
 3. **Adaptive Quoting**: `AdversarialMM` pairs Avellaneda-Stoikov skew with closed-loop own-markout & fill-share calibration, fee-aware spread floors, BBO queue stepping, end-of-round flattening, and panic-side pulling.
 4. **Risk Guard & Adapter**: `PreTradeRiskGuard` sanitizes quotes; `LiveExchangeAdapter` (`POST /api/adapter/quote`) bridges external feeds.
 
-**Decision Trade-Off**: Choosing an explicit self-calibrating Avellaneda-Stoikov + VPIN/OFI policy over deep RL guarantees deterministic explainability, zero overfitting, and `<110 µs` p99 latency.
+**Decision Trade-Off**: Choosing an explicit self-calibrating Avellaneda-Stoikov + VPIN/OFI policy over deep RL guarantees deterministic explainability, zero overfitting, and `<155 µs` p99 latency.
 
 ## 3. User Interface Design
 A FastAPI service (`src/api/app.py`) serves a live dark-theme HTML5/Canvas dashboard (`GET /`). Users switch across Standard, Final Round, and Clone Self-Play arenas, regimes, horizons, and seeds (`POST /api/tournament/run`) to view ranked leaderboards, invariant pills, PnL curves, and inventory trajectories shaded by VPIN spikes.
@@ -24,7 +24,7 @@ A FastAPI service (`src/api/app.py`) serves a live dark-theme HTML5/Canvas dashb
 $$\gamma_{\text{eff}} = \gamma_0 (1 + 1.8 (q_t / Q_{\max})^2)(1 + 2.4 \cdot \text{VPIN}_t) a_t e_t$$
 Reservation center adds probe-dampened informed drift lean:
 $$r_t = \hat{s}_t - \text{clip}(q_t \gamma_{\text{eff}} \sigma_t^2 \tau, \pm 18) + \beta (\text{OFI}_t + \text{VPIN}_t \cdot d_t)\sigma_t$$
-Half-spreads enforce a maker-fee breakeven floor and scale by online 5-tick own-markout and fill-share EWMAs; in calm regimes (`VPIN < 0.36`), quotes step inside wide BBOs for queue priority, whereas under toxic spikes (`VPIN >= 0.48`), threatened sides retreat or pull completely.
+Half-spreads enforce a maker-fee breakeven floor and scale by online 5-tick and 15-tick own-markout and fill-share EWMAs; in calm regimes (`VPIN < 0.36`), quotes step inside wide BBOs for queue priority, whereas under toxic spikes (`VPIN >= 0.48`), threatened sides retreat or pull completely.
 
 **Data Structures**: The CLOB stores integer-tick price levels via sorted arrays, `collections.deque` FIFO queues, and `dict` order indices (`O(1)` cancel lookup, zero float rounding drift).
 
@@ -35,12 +35,12 @@ Half-spreads enforce a maker-fee breakeven floor and scale by online 5-tick own-
 
 ## 6. Empirical Benchmarks & Performance Metrics
 Tested on Windows (Python 3.12.6, `tick=$0.01`, `Q_max=100`, maker `-0.2 bps`, taker `+1.0 bps`):
-- **Featured Mixed Adversarial (2,000 ticks, seed 42)**: `AdversarialMM` **#1 (+$20.13, Sharpe 3.676, MaxDD $5.00, Mk+5 +0.413 bps, p99 104.70 µs)** vs. `VanillaASMM` (-$39.61), `NaiveSymmetricMM` (-$151.56), `PennyJumperMM` (-$208.55).
-- **6-Agent Final Arena (seed 2026)**: `AdversarialMM` **#1 (-$6.63, MaxDD $9.70, Mk+5 +0.171 bps)** vs. `PredatoryBaiterMM` (-$65.52), `VanillaASMM` (-$78.80), `AggressiveASMM` (-$124.34), `PennyJumperMM` (-$127.64), `NaiveSymmetricMM` (-$354.72).
-- **18-Run Multi-Regime Suite**: `AdversarialMM` won **15/18** runs (**+$232.24** cumulative PnL, **3.432** mean Sharpe, **$15.93** worst DD) vs. `VanillaASMM` (-$228.25, 3/18 wins, $50.48 DD).
+- **Featured Mixed Adversarial (2,000 ticks, seed 42)**: `AdversarialMM` **#1 (+$10.50, Sharpe 2.282, MaxDD $5.15, Mk+5 +0.245 bps, p99 142.06 µs)** vs. `VanillaASMM` (-$37.64), `PennyJumperMM` (-$79.41), `NaiveSymmetricMM` (-$82.06).
+- **6-Agent Final Arena (seed 2026)**: `AdversarialMM` **#1 (+$2.71, Sharpe 0.549, MaxDD $7.10, Mk+5 +0.104 bps)** vs. `VanillaASMM` (-$47.11), `AggressiveASMM` (-$85.82), `PredatoryBaiterMM` (-$96.21), `PennyJumperMM` (-$227.96), `NaiveSymmetricMM` (-$401.10).
+- **18-Run Multi-Regime Suite**: `AdversarialMM` won **15/18** runs (**+$204.05** cumulative PnL, **3.186** mean Sharpe, **$17.66** worst DD) vs. `VanillaASMM` (-$208.27, 2/18 wins, $55.63 DD).
 
 ## 7. Trade-Off Analysis & Scalability Limits
-In pure undirected `high_volatility`, `AdversarialMM` widens conservatively (`-$6.74` vs. `VanillaASMM` `+$4.37`), trading spread capture for `$15.93` worst-case DD control; in 6-agent clone self-play, `AdversarialMM_Wide` topped the board (-$14.82 vs. -$16.05). At `10×` scale (>50k msgs/sec), Python's GIL and `O(L)` level pops bottleneck throughput; remediation moves matching into a Rust/Cython B-tree core with partitioned asyncio workers.
+In pure undirected `high_volatility`, `AdversarialMM` widens conservatively (`-$12.86` vs. `VanillaASMM` `-$1.48`), trading spread capture for `$17.66` worst-case DD control; in 6-agent clone self-play, `AdversarialMM_Wide` (+$16.60) and `AdversarialMM` (+$1.21) placed #1 and #2. At `10×` scale (>50k msgs/sec), Python's GIL and `O(L)` level pops bottleneck throughput; remediation moves matching into a Rust/Cython B-tree core with partitioned asyncio workers.
 
 ## 8. AI Assistance Audit Log (Mandatory)
-Used Antigravity for module scaffolding and test drafting. On seed `101`, `AdversarialMM` hit `$2,753` drawdown despite a `$2,500` limit. Per-tick tracing uncovered two bugs: (1) `kill_switch_unwind` priced asks at `best_bid + 1`, dumping shares at `$0.02` when bids thinned, and (2) missing full-depth arbitrage allowed LOB mids to spiral to `$0.015` while fundamental stayed `$96.60`. Fixed via BBO/mark-anchored reduce-only pricing and arbitrage sweeps, cutting worst-case drawdown across 18 runs to `$15.93`.
+Used Antigravity for module scaffolding and test drafting. On seed `101`, `AdversarialMM` hit `$2,753` drawdown despite a `$2,500` limit. Per-tick tracing uncovered two bugs: (1) `kill_switch_unwind` priced asks at `best_bid + 1`, dumping shares at `$0.02` when bids thinned, and (2) missing full-depth arbitrage allowed LOB mids to spiral to `$0.015` while fundamental stayed `$96.60`. Fixed via BBO/mark-anchored reduce-only pricing and arbitrage sweeps, cutting worst-case drawdown across 18 runs to `$17.66`.

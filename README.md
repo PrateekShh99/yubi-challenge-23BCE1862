@@ -90,10 +90,11 @@ docker build -t yubi-adversarial-mm . && docker run --rm yubi-adversarial-mm
 
 - **Invariant Verification:** `15/15` `pytest` tests passing (including `hypothesis` fuzzing, `LiveExchangeAdapter`, positive maker-fee floor, and end-of-round flattening); `0` inventory breaches, `0` crossed books, `0` self-trades, cash conservation error `< 1e-5`.
 - **Featured Mixed Adversarial Tournament (2,000 ticks, seed 42):**
-  - `#1 AdversarialMM`: **+$20.13** Net PnL | Sharpe **3.676** | MaxDD **$5.00** | Markout +5 **+0.413 bps** | p99 latency **104.70 µs**
-  - `#2 VanillaASMM`: **-$39.61** | Sharpe **-3.303** | MaxDD **$42.13**
-  - `#3 NaiveSymmetricMM`: **-$151.56** | Sharpe **-2.915** | MaxDD **$179.74**
-  - `#4 PennyJumperMM`: **-$208.55** | Sharpe **-5.941** | MaxDD **$219.33**
+  - `#1 AdversarialMM`: **+$10.50** Net PnL | Sharpe **2.282** | MaxDD **$5.15** | Markout +5 **+0.245 bps** | p99 latency **142.06 µs**
+  - `#2 VanillaASMM`: **-$37.64** | Sharpe **-3.010** | MaxDD **$48.01**
+  - `#3 PennyJumperMM`: **-$79.41** | Sharpe **-4.182** | MaxDD **$86.69**
+  - `#4 NaiveSymmetricMM`: **-$82.06** | Sharpe **-1.766** | MaxDD **$112.96**
 - **6-Agent Live Final Arena (Mixed Adversarial, seed 2026, incl. Predatory & Aggressive Rivals):**
-  - `#1 AdversarialMM` (**-$6.63**, MaxDD **$9.70**, Mk+5 **+0.171 bps**, p99 **105.51 µs**) vs. `#2 PredatoryBaiterMM` (**-$65.52**), `#3 VanillaASMM` (**-$78.80**), `#4 AggressiveASMM` (**-$124.34**), `#5 PennyJumperMM` (**-$127.64**), `#6 NaiveSymmetricMM` (**-$354.72**).
-- **Multi-Regime Suite (6 regimes × 3 unseen seeds = 18 tournaments):** `AdversarialMM` won **15/18** runs with **+$232.24** cumulative PnL, **3.432** mean Sharpe, and **$15.93** worst-case drawdown (vs. -$228.25 cumulative PnL and $50.48 worst DD for `VanillaASMM`).
+  - `#1 AdversarialMM` (**+$2.71**, Sharpe **0.549**, MaxDD **$7.10**, Mk+5 **+0.104 bps**, p99 **151.12 µs**) vs. `#2 VanillaASMM` (**-$47.11**), `#3 AggressiveASMM` (**-$85.82**), `#4 PredatoryBaiterMM` (**-$96.21**), `#5 PennyJumperMM` (**-$227.96**), `#6 NaiveSymmetricMM` (**-$401.10**).
+- **6-Agent Clone Self-Play Arena (seed 77):** `#1 AdversarialMM_Wide` (**+$16.60**, Sharpe **3.31**), `#2 AdversarialMM` (**+$1.21**) ahead of `AdversarialMM_Tight` (-$6.03), `LatencyArbMM` (-$9.71), `AggressiveASMM` (-$62.89), `PredatoryBaiterMM` (-$117.75).
+- **Multi-Regime Suite (6 regimes × 3 unseen seeds = 18 tournaments):** `AdversarialMM` won **15/18** runs with **+$204.05** cumulative PnL, **3.186** mean Sharpe, and **$17.66** worst-case drawdown (vs. -$208.27 cumulative PnL and $55.63 worst DD for `VanillaASMM`).

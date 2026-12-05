@@ -46,10 +46,12 @@ def main() -> int:
             f"{m.max_drawdown:>10.2f} {m.markout_5_bps:>10.3f} {m.markout_20_bps:>11.3f} {m.latency_p99_us:>9.2f}"
         )
 
-    # 3. Run 6-Agent Live Final Round Simulation (incl. Aggressive & Predatory Rivals)
+    # 3. Run 6-Agent Live Final Round Simulation (proportional liquidity 4.8 for 6 MMs)
     print("\n[3/5] Running 6-Agent Live Final Arena (Predatory & Aggressive Rivals, 2000 ticks)...")
     final_arena = run_tournament(
-        SimulationConfig(n_steps=2000, seed=2026, regime=MarketRegime.MIXED_ADVERSARIAL),
+        SimulationConfig(
+            n_steps=2000, seed=2026, noise_arrival_rate=4.8, regime=MarketRegime.MIXED_ADVERSARIAL
+        ),
         factories=final_round_factories(),
     )
     print(f"Elapsed: {final_arena.elapsed_ms:.1f} ms | Invariants Passed: {final_arena.invariants.all_passed}")
@@ -67,7 +69,9 @@ def main() -> int:
     # 4. Run 6-Agent Self-Play Arena (Clones + LatencyArbMM + PredatoryBaiterMM)
     print("\n[4/5] Running 6-Agent Clone Self-Play & Latency-Arb Arena (2000 ticks)...")
     self_play = run_tournament(
-        SimulationConfig(n_steps=2000, seed=77, regime=MarketRegime.MIXED_ADVERSARIAL),
+        SimulationConfig(
+            n_steps=2000, seed=77, noise_arrival_rate=4.8, regime=MarketRegime.MIXED_ADVERSARIAL
+        ),
         factories=self_play_factories(),
     )
     print(f"Elapsed: {self_play.elapsed_ms:.1f} ms | Invariants Passed: {self_play.invariants.all_passed}")

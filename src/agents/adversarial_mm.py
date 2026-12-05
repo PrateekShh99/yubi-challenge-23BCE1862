@@ -48,9 +48,11 @@ class AdversarialMM(MarketMakerAgent):
         self.signals = MicrostructureSignalEngine()
         self.last_signal: Optional[SignalState] = None
 
-        # Closed-loop own-fill markout feedback, fill-share tracking & inventory-age tracking
+        # Closed-loop dual-horizon (5t + 15t) own-fill markout feedback & inventory-age tracking
         self._pending_markouts: Deque[Tuple[int, int, float]] = deque(maxlen=64)
+        self._pending_markouts_15: Deque[Tuple[int, int, float]] = deque(maxlen=128)
         self._own_markout_ewma: float = 0.0
+        self._own_markout_15_ewma: float = 0.0
         self._markout_spread_mult: float = 1.0
         self._own_vol_ewma: float = 2.0
         self._mkt_vol_ewma: float = 15.0
@@ -79,13 +81,15 @@ class AdversarialMM(MarketMakerAgent):
             if tr.maker_id == self.agent_id:
                 own_step_vol += q
                 maker_sign = -tr.aggressor_side.sign
-                self._pending_markouts.append((tr.timestamp, maker_sign, tr.price / tick))
+                entry = (tr.timestamp, maker_sign, tr.price / tick)
+                self._pending_markouts.append(entry)
+                self._pending_markouts_15.append(entry)
 
         self._own_vol_ewma = 0.90 * self._own_vol_ewma + 0.10 * own_step_vol
         self._mkt_vol_ewma = 0.90 * self._mkt_vol_ewma + 0.10 * max(1.0, mkt_step_vol)
         fill_share = self._own_vol_ewma / max(1.0, self._mkt_vol_ewma)
 
-        # Evaluate fills that have aged >= 5 ticks
+        # Short-horizon (5-tick) markout evaluation for immediate sniper detection
         while self._pending_markouts and (snapshot.timestamp - self._pending_markouts[0][0]) >= 5:
             _, side_sign, fill_px_ticks = self._pending_markouts.popleft()
             mk_ticks = side_sign * (mid_ticks - fill_px_ticks)
@@ -93,11 +97,20 @@ class AdversarialMM(MarketMakerAgent):
                 clamped_mk = max(-10.0, min(10.0, mk_ticks))
                 self._own_markout_ewma = 0.85 * self._own_markout_ewma + 0.15 * clamped_mk
 
-        # Self-calibrate spread multiplier from empirical markout & fill share
-        if self._own_markout_ewma < -0.10:
-            self._markout_spread_mult = min(1.75, 1.0 + 0.65 * (-self._own_markout_ewma - 0.10))
-        elif self._own_markout_ewma > 0.25 or (fill_share < 0.07 and self._own_markout_ewma > 0.05 and vpin < 0.38):
-            self._markout_spread_mult = max(0.85, 1.0 - 0.20 * max(0.0, self._own_markout_ewma - 0.05))
+        # Medium-horizon (15-tick) markout evaluation for sustained directional waves
+        while self._pending_markouts_15 and (snapshot.timestamp - self._pending_markouts_15[0][0]) >= 15:
+            _, side_sign, fill_px_ticks = self._pending_markouts_15.popleft()
+            mk15_ticks = side_sign * (mid_ticks - fill_px_ticks)
+            if math.isfinite(mk15_ticks):
+                clamped_15 = max(-15.0, min(15.0, mk15_ticks))
+                self._own_markout_15_ewma = 0.85 * self._own_markout_15_ewma + 0.15 * clamped_15
+
+        # Self-calibrate spread multiplier from worst-case dual-horizon markout & fill share
+        effective_mk = min(self._own_markout_ewma, 0.70 * self._own_markout_15_ewma)
+        if effective_mk < -0.10:
+            self._markout_spread_mult = min(1.80, 1.0 + 0.65 * (-effective_mk - 0.10))
+        elif effective_mk > 0.25 or (fill_share < 0.07 and effective_mk > 0.05 and vpin < 0.38):
+            self._markout_spread_mult = max(0.85, 1.0 - 0.20 * max(0.0, effective_mk - 0.05))
         else:
             self._markout_spread_mult = 1.0
 
@@ -110,14 +123,15 @@ class AdversarialMM(MarketMakerAgent):
         max_inv = float(max(1, self.limits.max_inventory))
         inv_ratio = q / max_inv
 
-        # 1. Non-linear risk aversion scaling with inventory^2, VPIN toxicity, age & end-of-round flatten
+        # 1. Non-linear risk aversion scaling with inventory^2, VPIN, wave decay, age & EOD flatten
         age_mult = 1.0 + min(0.75, 0.012 * self._inv_hold_steps)
+        wave_mult = 1.0 + min(0.85, 0.55 * max(0.0, -self._own_markout_15_ewma - 0.10))
         eod_mult = 1.0
         if snapshot.remaining_steps is not None and 0 < snapshot.remaining_steps <= 25 and account.inventory != 0:
             eod_mult = 1.0 + 2.5 * (1.0 - snapshot.remaining_steps / 25.0)
         gamma_eff = max(
             1e-4,
-            self.base_gamma * (1.0 + 1.8 * inv_ratio * inv_ratio) * (1.0 + 2.4 * sig.vpin) * age_mult * eod_mult,
+            self.base_gamma * (1.0 + 1.8 * inv_ratio * inv_ratio) * (1.0 + 2.4 * sig.vpin) * age_mult * wave_mult * eod_mult,
         )
 
         sigma = sig.sigma_ticks
@@ -164,7 +178,7 @@ class AdversarialMM(MarketMakerAgent):
         bb = snapshot.best_bid_ticks
         ba = snapshot.best_ask_ticks
         safe_edge = max(1.0 + fee_ticks, fee_floor, 0.78 * sigma)
-        if sig.vpin < 0.36 and sigma < 1.35 and self._own_markout_ewma >= -0.05 and bb is not None and ba is not None:
+        if sig.vpin < 0.36 and sigma < 1.35 and self._own_markout_ewma >= -0.05 and self._own_markout_15_ewma >= -0.15 and bb is not None and ba is not None:
             if (ba - bb) >= 3:
                 if (reservation - (bb + 1)) >= safe_edge and bid_ticks is not None and bid_ticks < bb + 1:
                     bid_ticks = bb + 1

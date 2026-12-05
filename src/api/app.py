@@ -49,13 +49,18 @@ def api_adapter_quote(payload: Dict[str, Any]) -> dict:
 def api_run_tournament(req: TournamentRequest) -> dict:
     global _LATEST_RESULT
     try:
-        cfg = SimulationConfig(n_steps=req.n_steps, seed=req.seed, regime=req.regime)
         if req.arena == "final_round":
             factories = final_round_factories()
+            noise_rate = 4.8
         elif req.arena == "self_play":
             factories = self_play_factories()
+            noise_rate = 4.8
         else:
             factories = default_agent_factories()
+            noise_rate = 3.2
+        cfg = SimulationConfig(
+            n_steps=req.n_steps, seed=req.seed, noise_arrival_rate=noise_rate, regime=req.regime
+        )
         _LATEST_RESULT = run_tournament(cfg, factories=factories)
         return _LATEST_RESULT.to_dict()
     except Exception as exc:

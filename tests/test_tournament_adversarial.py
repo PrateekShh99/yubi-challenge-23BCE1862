@@ -95,6 +95,7 @@ def test_final_round_six_agents_and_fee_tick_generalization() -> None:
                 seed=99,
                 tick_size=tick_size,
                 maker_fee_bps=maker_bps,
+                noise_arrival_rate=4.8,
                 regime=MarketRegime.MIXED_ADVERSARIAL,
             ),
             factories=self_play_factories(),
