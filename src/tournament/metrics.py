@@ -36,6 +36,8 @@ class AgentMetrics:
     latency_p95_us: float
     latency_p99_us: float
     kill_switched: bool
+    two_sided_uptime_pct: float = 0.0
+    adverse_selection_cost: float = 0.0
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -49,6 +51,8 @@ def compute_agent_metrics(
     mid_prices: Sequence[float],
     trades: Sequence[Trade],
     latencies_ns: Sequence[int],
+    two_sided_steps: Optional[int] = None,
+    total_steps: Optional[int] = None,
 ) -> AgentMetrics:
     """Compute PnL, risk-adjusted ratios, markouts, and microsecond latencies."""
     eq = np.asarray(equity_curve, dtype=np.float64)
@@ -89,6 +93,7 @@ def compute_agent_metrics(
     mk1_num = 0.0
     mk5_num = 0.0
     mk20_num = 0.0
+    as_cost_dollars = 0.0
     mk1_den = 0.0
     mk5_den = 0.0
     mk20_den = 0.0
@@ -116,8 +121,11 @@ def compute_agent_metrics(
             mk1_num += maker_sign * (mid_prices[t + 1] - fill_px) * qty
             mk1_den += notional
         if t + 5 < n_mids:
-            mk5_num += maker_sign * (mid_prices[t + 5] - fill_px) * qty
+            mk5_delta = maker_sign * (mid_prices[t + 5] - fill_px) * qty
+            mk5_num += mk5_delta
             mk5_den += notional
+            # Positive adverse selection cost when mid moves against maker fill after 5 steps
+            as_cost_dollars -= mk5_delta
         if t + 20 < n_mids:
             mk20_num += maker_sign * (mid_prices[t + 20] - fill_px) * qty
             mk20_den += notional
@@ -134,6 +142,11 @@ def compute_agent_metrics(
         p99 = float(np.percentile(lat_us, 99))
     else:
         p50 = p95 = p99 = 0.0
+
+    if total_steps is not None and total_steps > 0 and two_sided_steps is not None:
+        uptime_pct = max(0.0, min(100.0, 100.0 * float(two_sided_steps) / float(total_steps)))
+    else:
+        uptime_pct = 0.0
 
     return AgentMetrics(
         agent_id=agent_id,
@@ -159,4 +172,6 @@ def compute_agent_metrics(
         latency_p95_us=round(p95, 2),
         latency_p99_us=round(p99, 2),
         kill_switched=account.kill_switched,
+        two_sided_uptime_pct=round(uptime_pct, 2),
+        adverse_selection_cost=round(as_cost_dollars, 2),
     )

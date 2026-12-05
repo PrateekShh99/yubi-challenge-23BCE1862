@@ -3,24 +3,26 @@
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from src.agents.adapter import LiveExchangeAdapter
 from src.engine.types import MarketRegime, SimulationConfig
+from src.tournament.exploit import run_red_team_suite
 from src.tournament.runner import (
     TournamentResult,
     default_agent_factories,
     final_round_factories,
+    grand_tournament_factories,
     run_tournament,
     self_play_factories,
 )
 
 app = FastAPI(
     title="Yubi Adversarial Market-Making Tournament",
-    version="1.0.0",
-    description="Real-time head-to-head leaderboard and microstructure telemetry.",
+    version="3.0.0",
+    description="Real-time head-to-head leaderboard, WebSocket streaming adapter, and microstructure telemetry.",
 )
 
 _LATEST_RESULT: Optional[TournamentResult] = None
@@ -31,12 +33,13 @@ class TournamentRequest(BaseModel):
     regime: MarketRegime = MarketRegime.MIXED_ADVERSARIAL
     seed: int = Field(default=42, ge=0, le=1_000_000)
     n_steps: int = Field(default=1500, ge=100, le=20_000)
-    arena: str = Field(default="standard", pattern="^(standard|final_round|self_play)$")
+    arena: str = Field(default="standard", pattern="^(standard|final_round|self_play|grand_tournament)$")
+    mm_latency_steps: int = Field(default=0, ge=0, le=5)
 
 
 @app.get("/health")
 def health() -> dict:
-    return {"status": "ok", "service": "yubi-adversarial-mm"}
+    return {"status": "ok", "service": "yubi-adversarial-mm", "version": "3.0.0"}
 
 
 @app.post("/api/adapter/quote")
@@ -45,11 +48,37 @@ def api_adapter_quote(payload: Dict[str, Any]) -> dict:
     return _LIVE_ADAPTER.on_market_payload(payload)
 
 
+@app.websocket("/ws/live")
+async def websocket_live(ws: WebSocket) -> None:
+    """Full-duplex WebSocket streaming adapter matching REST/JSONL schema parity."""
+    await ws.accept()
+    try:
+        while True:
+            payload = await ws.receive_json()
+            if isinstance(payload, dict) and payload.get("cmd") == "reset":
+                await ws.send_json(_LIVE_ADAPTER.reset(initial_cash=payload.get("initial_cash")))
+            elif isinstance(payload, dict):
+                await ws.send_json(_LIVE_ADAPTER.on_market_payload(payload))
+            else:
+                await ws.send_json({"error": "payload must be a JSON object"})
+    except WebSocketDisconnect:
+        return
+
+
+@app.get("/api/red-team/run")
+def api_red_team(n_steps: int = 400, seed: int = 31337) -> dict:
+    """Execute parameterized red-team adversarial attacks comparing Phase 3 vs rivals."""
+    return run_red_team_suite(n_steps=max(100, min(2000, n_steps)), seed=seed)
+
+
 @app.post("/api/tournament/run")
 def api_run_tournament(req: TournamentRequest) -> dict:
     global _LATEST_RESULT
     try:
-        if req.arena == "final_round":
+        if req.arena == "grand_tournament":
+            factories = grand_tournament_factories()
+            noise_rate = 5.6
+        elif req.arena == "final_round":
             factories = final_round_factories()
             noise_rate = 4.8
         elif req.arena == "self_play":
@@ -59,7 +88,11 @@ def api_run_tournament(req: TournamentRequest) -> dict:
             factories = default_agent_factories()
             noise_rate = 3.2
         cfg = SimulationConfig(
-            n_steps=req.n_steps, seed=req.seed, noise_arrival_rate=noise_rate, regime=req.regime
+            n_steps=req.n_steps,
+            seed=req.seed,
+            noise_arrival_rate=noise_rate,
+            mm_latency_steps=req.mm_latency_steps,
+            regime=req.regime,
         )
         _LATEST_RESULT = run_tournament(cfg, factories=factories)
         return _LATEST_RESULT.to_dict()
@@ -71,7 +104,10 @@ def api_run_tournament(req: TournamentRequest) -> dict:
 def api_latest_tournament() -> dict:
     global _LATEST_RESULT
     if _LATEST_RESULT is None:
-        _LATEST_RESULT = run_tournament(SimulationConfig(n_steps=1500, seed=42))
+        _LATEST_RESULT = run_tournament(
+            SimulationConfig(n_steps=1500, seed=42, noise_arrival_rate=5.6),
+            factories=grand_tournament_factories(),
+        )
     return _LATEST_RESULT.to_dict()
 
 
@@ -124,7 +160,8 @@ def dashboard() -> str:
     </div>
     <div class="controls">
       <select id="arena">
-        <option value="standard" selected>Standard Arena (4 Agents)</option>
+        <option value="grand_tournament" selected>Grand Ranking (All 10 Models)</option>
+        <option value="standard">Standard Arena (4 Agents)</option>
         <option value="final_round">Final Round (6 Agents)</option>
         <option value="self_play">Self-Play Clones (6 Agents)</option>
       </select>
@@ -138,6 +175,7 @@ def dashboard() -> str:
       </select>
       <input id="steps" type="number" value="1500" min="200" max="10000" style="width:90px" title="Steps" />
       <input id="seed" type="number" value="42" min="0" max="99999" style="width:80px" title="Seed" />
+      <input id="latency" type="number" value="0" min="0" max="5" style="width:65px" title="Latency Steps" />
       <button onclick="runTournament()">Run Tournament</button>
     </div>
   </header>
@@ -146,7 +184,13 @@ def dashboard() -> str:
     <div class="card"><div class="kpi-label">Tournament Leader</div><div id="kpi-leader" class="kpi-val">-</div></div>
     <div class="card"><div class="kpi-label">Leader Net PnL</div><div id="kpi-pnl" class="kpi-val">-</div></div>
     <div class="card"><div class="kpi-label">AdversarialMM p99 Latency</div><div id="kpi-lat" class="kpi-val">-</div></div>
-    <div class="card"><div class="kpi-label">System Invariants</div><div id="kpi-inv" class="kpi-val">-</div></div>
+    <div class="card"><div class="kpi-label">Invariants &amp; Digest</div><div id="kpi-inv" class="kpi-val">-</div></div>
+  </div>
+
+  <div class="card" style="margin-bottom:18px; display:flex; align-items:center; gap:14px;">
+    <span class="kpi-label" style="min-width:120px;">Replay Scrubber</span>
+    <input id="scrubber" type="range" min="1" max="100" value="100" style="flex:1" oninput="scrubReplay(this.value)" />
+    <span id="scrub-label" style="font-family:monospace; color:var(--accent); font-size:0.85rem;">Step: -</span>
   </div>
 
   <div class="card">
@@ -155,8 +199,8 @@ def dashboard() -> str:
       <thead>
         <tr>
           <th>Agent</th><th>Net PnL ($)</th><th>Sharpe</th><th>Max DD ($)</th>
-          <th>Markout +5 (bps)</th><th>Markout +20 (bps)</th><th>Max |Inv|</th>
-          <th>Volume</th><th>p99 (us)</th>
+          <th>Markout +5 (bps)</th><th>Uptime (%)</th><th>AS Cost ($)</th>
+          <th>Max |Inv|</th><th>Volume</th><th>p99 (us)</th>
         </tr>
       </thead>
       <tbody id="lb-body"></tbody>
@@ -166,14 +210,18 @@ def dashboard() -> str:
   <div class="charts">
     <div class="card"><h3 style="margin-top:0">Cumulative Net PnL ($)</h3><canvas id="pnl-chart"></canvas></div>
     <div class="card"><h3 style="margin-top:0">Inventory Trajectory &amp; VPIN</h3><canvas id="inv-chart"></canvas></div>
+    <div class="card" style="grid-column: 1 / -1;"><h3 style="margin-top:0">Mid Price vs Latent Fundamental &amp; Synthetic L2 Spread</h3><canvas id="mid-chart"></canvas></div>
   </div>
 </div>
 
 <script>
 const COLORS = {
   AdversarialMM: '#4cc9f0',
-  AdversarialMM_Tight: '#38bdf8',
-  AdversarialMM_Wide: '#818cf8',
+  AdversarialMM_Phase2: '#94a3b8',
+  KalmanSkewRival: '#38bdf8',
+  GLFTBetaRival: '#818cf8',
+  AdversarialMM_Tight: '#06b6d4',
+  AdversarialMM_Wide: '#6366f1',
   LatencyArbMM: '#f472b6',
   AggressiveASMM: '#2ec4b6',
   PredatoryBaiterMM: '#f77f00',
@@ -181,6 +229,7 @@ const COLORS = {
   PennyJumperMM: '#a78bfa',
   NaiveSymmetricMM: '#ff595e'
 };
+let CURRENT_DATA = null;
 
 function drawLines(canvasId, seriesMap, vpinSeries) {
   const canvas = document.getElementById(canvasId);
@@ -238,7 +287,25 @@ function drawLines(canvasId, seriesMap, vpinSeries) {
   });
 }
 
+function sliceMap(seriesMap, endCount) {
+  const out = {};
+  Object.keys(seriesMap).forEach(k => { out[k] = seriesMap[k].slice(0, endCount); });
+  return out;
+}
+
+function scrubReplay(pct) {
+  if (!CURRENT_DATA) return;
+  const total = CURRENT_DATA.timestamps.length;
+  const count = Math.max(2, Math.round(total * (parseInt(pct, 10) / 100.0)));
+  const stepVal = CURRENT_DATA.timestamps[Math.min(total - 1, count - 1)];
+  document.getElementById('scrub-label').textContent = `Step: ${stepVal} / ${CURRENT_DATA.n_steps}`;
+  drawLines('pnl-chart', sliceMap(CURRENT_DATA.equity_curves, count), null);
+  drawLines('inv-chart', sliceMap(CURRENT_DATA.inventory_curves, count), CURRENT_DATA.vpin_series.slice(0, count));
+  drawLines('mid-chart', { MidPrice: CURRENT_DATA.mid_prices.slice(0, count), Fundamental: CURRENT_DATA.fundamental_prices.slice(0, count) }, null);
+}
+
 function render(data) {
+  CURRENT_DATA = data;
   const lb = data.leaderboard;
   if (lb.length > 0) {
     document.getElementById('kpi-leader').textContent = lb[0].agent_id;
@@ -246,9 +313,10 @@ function render(data) {
   }
   const adv = lb.find(x => x.agent_id === 'AdversarialMM') || lb[0];
   document.getElementById('kpi-lat').textContent = adv ? adv.latency_p99_us.toFixed(1) + ' us' : '-';
-  document.getElementById('kpi-inv').innerHTML = data.invariants.all_passed
+  const sha = data.replay_digest ? ` <span style="font-size:0.75rem;color:var(--muted)">#${data.replay_digest.slice(0,8)}</span>` : '';
+  document.getElementById('kpi-inv').innerHTML = (data.invariants.all_passed
     ? '<span class="pill ok">ALL INVARIANTS PASS</span>'
-    : '<span class="pill fail">VIOLATION</span>';
+    : '<span class="pill fail">VIOLATION</span>') + sha;
 
   const tbody = document.getElementById('lb-body');
   tbody.innerHTML = lb.map(m => `
@@ -258,15 +326,16 @@ function render(data) {
       <td>${m.sharpe_ratio.toFixed(2)}</td>
       <td>${m.max_drawdown.toFixed(2)}</td>
       <td>${m.markout_5_bps.toFixed(2)}</td>
-      <td>${m.markout_20_bps.toFixed(2)}</td>
+      <td>${(m.two_sided_uptime_pct || 0).toFixed(1)}%</td>
+      <td>${(m.adverse_selection_cost || 0).toFixed(2)}</td>
       <td>${m.max_abs_inventory}</td>
       <td>${m.volume_traded}</td>
       <td>${m.latency_p99_us.toFixed(1)}</td>
     </tr>
   `).join('');
 
-  drawLines('pnl-chart', data.equity_curves, null);
-  drawLines('inv-chart', data.inventory_curves, data.vpin_series);
+  document.getElementById('scrubber').value = 100;
+  scrubReplay(100);
 }
 
 async function runTournament() {
@@ -274,7 +343,8 @@ async function runTournament() {
     arena: document.getElementById('arena').value,
     regime: document.getElementById('regime').value,
     n_steps: parseInt(document.getElementById('steps').value, 10),
-    seed: parseInt(document.getElementById('seed').value, 10)
+    seed: parseInt(document.getElementById('seed').value, 10),
+    mm_latency_steps: parseInt(document.getElementById('latency').value, 10) || 0
   };
   const res = await fetch('/api/tournament/run', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)

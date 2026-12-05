@@ -25,9 +25,21 @@ class LiveExchangeAdapter:
         limits: Optional[RiskLimits] = None,
         initial_cash: float = 100_000.0,
     ) -> None:
-        self.agent = AdversarialMM(agent_id=agent_id, limits=limits or RiskLimits())
-        self.account = AgentAccount(agent_id=agent_id, initial_cash=initial_cash, cash=initial_cash)
+        self._limits = limits or RiskLimits()
+        self._initial_cash = float(initial_cash)
+        self._agent_id = agent_id
+        self.agent = AdversarialMM(agent_id=agent_id, limits=self._limits)
+        self.account = AgentAccount(agent_id=agent_id, initial_cash=self._initial_cash, cash=self._initial_cash)
         self._last_safe_quote: Quote = Quote(bid_ticks=None, bid_qty=0, ask_ticks=None, ask_qty=0, reason="init")
+
+    def reset(self, initial_cash: Optional[float] = None) -> Dict[str, Any]:
+        """Reset online agent state and accounting cleanly for a new episode/session."""
+        cash = float(initial_cash) if initial_cash is not None else self._initial_cash
+        self._initial_cash = cash
+        self.agent = AdversarialMM(agent_id=self._agent_id, limits=self._limits)
+        self.account = AgentAccount(agent_id=self._agent_id, initial_cash=cash, cash=cash)
+        self._last_safe_quote = Quote(bid_ticks=None, bid_qty=0, ask_ticks=None, ask_qty=0, reason="reset")
+        return {"status": "reset", "agent_id": self._agent_id, "initial_cash": cash}
 
     def on_market_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Convert external exchange dict/JSON state into a risk-checked quote dictionary."""
@@ -89,6 +101,8 @@ class LiveExchangeAdapter:
                 remaining_steps=rem,
             )
 
+            pend_b = max(0, int(payload.get("pending_buy_qty", 0)))
+            pend_s = max(0, int(payload.get("pending_sell_qty", 0)))
             raw = self.agent.compute_quote(snapshot, self.account)
             safe = self.agent.risk_guard.sanitize(
                 raw,
@@ -97,6 +111,8 @@ class LiveExchangeAdapter:
                 book_best_bid_ticks=bb_ticks,
                 book_best_ask_ticks=ba_ticks,
                 tick_size=tick_size,
+                pending_buy_qty=pend_b,
+                pending_sell_qty=pend_s,
             )
             self._last_safe_quote = safe
         except Exception:

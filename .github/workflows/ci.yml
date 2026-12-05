@@ -1,0 +1,27 @@
+name: Yubi Adversarial MM CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test-and-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run full test & invariant suite
+        run: pytest -v
+      - name: Verify SUBMISSION.md word limit (<= 800 words)
+        run: |
+          python -c "import pathlib, sys; w = len(pathlib.Path('SUBMISSION.md').read_text(encoding='utf-8').split()); print('SUBMISSION words:', w); sys.exit(0 if w <= 800 else 1)"
+      - name: Run end-to-end tournament smoke check
+        run: python run.py --quick

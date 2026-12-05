@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
+import hashlib
 import time
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from src.agents import (
     AdversarialMM,
+    AdversarialMM_Phase2,
     AggressiveASMM,
+    GLFTBetaRival,
+    KalmanSkewRival,
     LatencyArbMM,
     MarketMakerAgent,
     NaiveSymmetricMM,
+    OrderLifecycleManager,
     PennyJumperMM,
     PredatoryBaiterMM,
     VanillaASMM,
 )
+from src.agents.order_manager import OrderStatus
 from src.engine.flow import AdversarialFlowEngine
 from src.engine.lob import LimitOrderBook
 from src.engine.types import MarketRegime, OrderType, RiskLimits, Side, SimulationConfig
@@ -53,6 +59,7 @@ class TournamentResult:
     vpin_series: List[float]
     equity_curves: Dict[str, List[float]]
     inventory_curves: Dict[str, List[int]]
+    replay_digest: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -68,6 +75,7 @@ class TournamentResult:
             "vpin_series": self.vpin_series,
             "equity_curves": self.equity_curves,
             "inventory_curves": self.inventory_curves,
+            "replay_digest": self.replay_digest,
         }
 
 
@@ -98,15 +106,70 @@ def self_play_factories() -> List[AgentFactory]:
     return [
         lambda limits: AdversarialMM(agent_id="AdversarialMM", limits=limits),
         lambda limits: AdversarialMM(
-            agent_id="AdversarialMM_Tight", limits=limits, base_gamma=0.022, tox_widen_coef=1.6
+            agent_id="AdversarialMM_Tight", limits=limits, base_gamma=0.022, tox_widen_coef=1.45
         ),
         lambda limits: AdversarialMM(
-            agent_id="AdversarialMM_Wide", limits=limits, base_gamma=0.050, tox_widen_coef=2.6
+            agent_id="AdversarialMM_Wide", limits=limits, base_gamma=0.052, tox_widen_coef=2.40
         ),
         lambda limits: LatencyArbMM(agent_id="LatencyArbMM", limits=limits),
         lambda limits: PredatoryBaiterMM(agent_id="PredatoryBaiterMM", limits=limits),
         lambda limits: AggressiveASMM(agent_id="AggressiveASMM", limits=limits),
     ]
+
+
+def grand_tournament_factories(
+    phase3_params: Optional[Dict[str, Any]] = None,
+    load_calibrated: bool = True,
+) -> List[AgentFactory]:
+    """Full 10-agent Grand Ranking lineup including Phase 3, Phase 2, and all rival archetypes."""
+    p = dict(phase3_params) if phase3_params is not None else {}
+    return [
+        lambda limits: AdversarialMM(
+            agent_id="AdversarialMM",
+            limits=limits,
+            load_calibrated=load_calibrated,
+            **p,
+        ),
+        lambda limits: AdversarialMM_Phase2(agent_id="AdversarialMM_Phase2", limits=limits),
+        lambda limits: KalmanSkewRival(agent_id="KalmanSkewRival", limits=limits),
+        lambda limits: GLFTBetaRival(agent_id="GLFTBetaRival", limits=limits),
+        lambda limits: AggressiveASMM(agent_id="AggressiveASMM", limits=limits),
+        lambda limits: PredatoryBaiterMM(agent_id="PredatoryBaiterMM", limits=limits),
+        lambda limits: LatencyArbMM(agent_id="LatencyArbMM", limits=limits),
+        lambda limits: VanillaASMM(agent_id="VanillaASMM", limits=limits),
+        lambda limits: PennyJumperMM(agent_id="PennyJumperMM", limits=limits),
+        lambda limits: NaiveSymmetricMM(agent_id="NaiveSymmetricMM", limits=limits),
+    ]
+
+
+def _sync_order_manager_from_lob(om: OrderLifecycleManager, lob: LimitOrderBook, prev_trades: Sequence[Any], agent_id: str) -> None:
+    """Reconcile resting OrderLifecycleManager state with actual LOB resting queue and fills."""
+    for tr in prev_trades:
+        if tr.maker_id == agent_id:
+            om.on_fill(tr.trade_id, tr.qty)
+
+    for cid, mo in list(om._orders.items()):
+        if mo.exchange_order_id is None:
+            continue
+        resting = lob._orders.get(mo.exchange_order_id)
+        if resting is not None:
+            mo.filled_qty = max(mo.filled_qty, mo.qty - resting.remaining_qty)
+            if mo.filled_qty >= mo.qty:
+                mo.status = OrderStatus.FILLED
+        elif mo.status in (OrderStatus.OPEN, OrderStatus.PENDING_CANCEL):
+            # Gone from book without client cancel ack -> filled against aggressor
+            mo.filled_qty = mo.qty
+            mo.status = OrderStatus.FILLED
+    om.prune_terminal()
+
+
+def _cancel_side_orders(om: OrderLifecycleManager, lob: LimitOrderBook, side: Side) -> None:
+    for cid, mo in list(om._orders.items()):
+        if mo.side is side and mo.status in (OrderStatus.OPEN, OrderStatus.PENDING_NEW, OrderStatus.PENDING_CANCEL):
+            if mo.exchange_order_id is not None:
+                lob.cancel_order(mo.exchange_order_id)
+            om.on_cancel_ack(client_id=cid)
+    om.prune_terminal()
 
 
 def run_tournament(
@@ -140,13 +203,76 @@ def run_tournament(
     equity_curves: Dict[str, List[float]] = {ag.agent_id: [] for ag in agents}
     inventory_curves: Dict[str, List[int]] = {ag.agent_id: [] for ag in agents}
     latencies_ns: Dict[str, List[int]] = {ag.agent_id: [] for ag in agents}
+    two_sided_steps: Dict[str, int] = {ag.agent_id: 0 for ag in agents}
+
+    order_managers: Dict[str, OrderLifecycleManager] = {}
+    for ag in agents:
+        existing_om = getattr(ag, "order_manager", None)
+        if isinstance(existing_om, OrderLifecycleManager):
+            existing_om.reset()
+            order_managers[ag.agent_id] = existing_om
+        else:
+            order_managers[ag.agent_id] = OrderLifecycleManager(max_msgs_per_window=80, window_steps=10, qty_hysteresis=0)
+
+    mm_latency = max(0, int(cfg.mm_latency_steps))
+    latency_pipe: Dict[int, List[Tuple[str, str, Dict[str, Any]]]] = {}
 
     inv_breaches = 0
     crossed_events = 0
     max_cash_err = 0.0
     max_inv_err = 0
+    last_trade_idx = 0
 
     for step in range(cfg.n_steps):
+        # 0. Deliver any in-flight cancels/orders maturing at `step` (for mm_latency_steps > 0)
+        due_events = latency_pipe.pop(step, [])
+        for ag_id, action, payload in due_events:
+            om = order_managers[ag_id]
+            if action == "CANCEL":
+                cid = int(payload["cid"])
+                exch_id = payload.get("exch_id")
+                if exch_id is not None:
+                    lob.cancel_order(int(exch_id))
+                om.on_cancel_ack(client_id=cid)
+            elif action == "SUBMIT":
+                cid = int(payload["cid"])
+                mo = om._orders.get(cid)
+                if mo is None or mo.status != OrderStatus.PENDING_NEW:
+                    continue
+                side = payload["side"]
+                qty = int(payload["qty"])
+                px_ticks = int(payload["px_ticks"])
+                acc_cur = lob.accounts[ag_id]
+                # Final safety headroom guard at exchange arrival
+                if side is Side.BUY and acc_cur.inventory + lob.resting_exposure(ag_id)[0] + qty > cfg.risk_limits.max_inventory:
+                    om.on_reject(cid)
+                    continue
+                if side is Side.SELL and acc_cur.inventory - lob.resting_exposure(ag_id)[1] - qty < -cfg.risk_limits.max_inventory:
+                    om.on_reject(cid)
+                    continue
+                exch_id, fills = lob.submit_order(
+                    ag_id,
+                    side,
+                    qty,
+                    OrderType.LIMIT,
+                    price_ticks=px_ticks,
+                    post_only=cfg.risk_limits.post_only,
+                )
+                for tr in fills:
+                    om.on_fill(tr.trade_id, tr.qty, client_id=cid)
+                if exch_id is not None:
+                    om.on_ack(cid, exch_id)
+                elif not fills:
+                    om.on_reject(cid)
+                else:
+                    mo.filled_qty = mo.qty
+                    mo.status = OrderStatus.FILLED
+
+        step_recent_trades = lob.trades[last_trade_idx:]
+        last_trade_idx = len(lob.trades)
+        for ag in agents:
+            _sync_order_manager_from_lob(order_managers[ag.agent_id], lob, step_recent_trades, ag.agent_id)
+
         # Randomize agent quote refresh order per step to eliminate positional latency bias
         order_idx = order_rng.permutation(len(agents))
         snapshot = lob.snapshot(depth=5, remaining_steps=cfg.n_steps - step)
@@ -154,40 +280,152 @@ def run_tournament(
         for idx in order_idx:
             ag = agents[int(idx)]
             acc = lob.accounts[ag.agent_id]
+            om = order_managers[ag.agent_id]
 
             t0_ns = time.perf_counter_ns()
             raw_quote = ag.compute_quote(snapshot, acc)
-            # Cancel agent's stale quotes before checking BBO for post-only clamping
-            lob.cancel_all(ag.agent_id)
-            safe_quote = ag.risk_guard.sanitize(
-                raw_quote,
-                acc,
-                mark_price=snapshot.mid_price,
-                book_best_bid_ticks=lob.best_bid_ticks(),
-                book_best_ask_ticks=lob.best_ask_ticks(),
-                tick_size=cfg.tick_size,
-            )
-            t1_ns = time.perf_counter_ns()
-            latencies_ns[ag.agent_id].append(t1_ns - t0_ns)
 
-            if safe_quote.bid_ticks is not None and safe_quote.bid_qty > 0:
-                lob.submit_order(
-                    ag.agent_id,
-                    Side.BUY,
-                    safe_quote.bid_qty,
-                    OrderType.LIMIT,
-                    price_ticks=safe_quote.bid_ticks,
-                    post_only=cfg.risk_limits.post_only,
+            if mm_latency == 0:
+                if om.qty_hysteresis > 0 and not acc.kill_switched:
+                    # FIFO-preserving hysteresis on unchanged price/qty sides
+                    pre_safe = ag.risk_guard.sanitize(
+                        raw_quote,
+                        acc,
+                        mark_price=snapshot.mid_price,
+                        book_best_bid_ticks=None,
+                        book_best_ask_ticks=None,
+                        tick_size=cfg.tick_size,
+                    )
+                    cur_b_px, cur_b_q, cur_a_px, cur_a_q = om.active_quote()
+                    buy_headroom = max(0, cfg.risk_limits.max_inventory - acc.inventory)
+                    sell_headroom = max(0, cfg.risk_limits.max_inventory + acc.inventory)
+                    rep_bid = acc.kill_switched or om.should_replace_side(Side.BUY, pre_safe.bid_ticks, pre_safe.bid_qty) or (cur_b_q > buy_headroom)
+                    rep_ask = acc.kill_switched or om.should_replace_side(Side.SELL, pre_safe.ask_ticks, pre_safe.ask_qty) or (cur_a_q > sell_headroom)
+
+                    # Avoid self-cross or post-only breach against our kept opposite quote
+                    if not rep_bid and pre_safe.ask_ticks is not None and cur_b_px is not None and pre_safe.ask_ticks <= cur_b_px:
+                        rep_bid = True
+                    if not rep_ask and pre_safe.bid_ticks is not None and cur_a_px is not None and pre_safe.bid_ticks >= cur_a_px:
+                        rep_ask = True
+
+                    if rep_bid:
+                        _cancel_side_orders(om, lob, Side.BUY)
+                    if rep_ask:
+                        _cancel_side_orders(om, lob, Side.SELL)
+
+                    rem_b, rem_s = lob.resting_exposure(ag.agent_id)
+                    safe_quote = ag.risk_guard.sanitize(
+                        raw_quote,
+                        acc,
+                        mark_price=snapshot.mid_price,
+                        book_best_bid_ticks=lob.best_bid_ticks(),
+                        book_best_ask_ticks=lob.best_ask_ticks(),
+                        tick_size=cfg.tick_size,
+                        pending_buy_qty=rem_b,
+                        pending_sell_qty=rem_s,
+                    )
+                    t1_ns = time.perf_counter_ns()
+                    latencies_ns[ag.agent_id].append(t1_ns - t0_ns)
+
+                    if rep_bid and safe_quote.bid_ticks is not None and safe_quote.bid_qty > 0:
+                        oid_b, _ = lob.submit_order(
+                            ag.agent_id,
+                            Side.BUY,
+                            safe_quote.bid_qty,
+                            OrderType.LIMIT,
+                            price_ticks=safe_quote.bid_ticks,
+                            post_only=cfg.risk_limits.post_only,
+                        )
+                        if oid_b is not None:
+                            om.register_new(Side.BUY, safe_quote.bid_ticks, safe_quote.bid_qty, step, exchange_order_id=oid_b)
+                    if rep_ask and safe_quote.ask_ticks is not None and safe_quote.ask_qty > 0:
+                        oid_a, _ = lob.submit_order(
+                            ag.agent_id,
+                            Side.SELL,
+                            safe_quote.ask_qty,
+                            OrderType.LIMIT,
+                            price_ticks=safe_quote.ask_ticks,
+                            post_only=cfg.risk_limits.post_only,
+                        )
+                        if oid_a is not None:
+                            om.register_new(Side.SELL, safe_quote.ask_ticks, safe_quote.ask_qty, step, exchange_order_id=oid_a)
+                else:
+                    lob.cancel_all(ag.agent_id)
+                    safe_quote = ag.risk_guard.sanitize(
+                        raw_quote,
+                        acc,
+                        mark_price=snapshot.mid_price,
+                        book_best_bid_ticks=lob.best_bid_ticks(),
+                        book_best_ask_ticks=lob.best_ask_ticks(),
+                        tick_size=cfg.tick_size,
+                    )
+                    t1_ns = time.perf_counter_ns()
+                    latencies_ns[ag.agent_id].append(t1_ns - t0_ns)
+
+                    if safe_quote.bid_ticks is not None and safe_quote.bid_qty > 0:
+                        lob.submit_order(
+                            ag.agent_id,
+                            Side.BUY,
+                            safe_quote.bid_qty,
+                            OrderType.LIMIT,
+                            price_ticks=safe_quote.bid_ticks,
+                            post_only=cfg.risk_limits.post_only,
+                        )
+                    if safe_quote.ask_ticks is not None and safe_quote.ask_qty > 0:
+                        lob.submit_order(
+                            ag.agent_id,
+                            Side.SELL,
+                            safe_quote.ask_qty,
+                            OrderType.LIMIT,
+                            price_ticks=safe_quote.ask_ticks,
+                            post_only=cfg.risk_limits.post_only,
+                        )
+            else:
+                # Realistic delayed order & cancel acknowledgement pipeline (non-netted exposure invariant)
+                for cid, mo in list(om._orders.items()):
+                    if mo.status == OrderStatus.OPEN:
+                        should_cxl = (
+                            (mo.side is Side.BUY and om.should_replace_side(Side.BUY, raw_quote.bid_ticks, raw_quote.bid_qty, force=acc.kill_switched))
+                            or (mo.side is Side.SELL and om.should_replace_side(Side.SELL, raw_quote.ask_ticks, raw_quote.ask_qty, force=acc.kill_switched))
+                        )
+                        if should_cxl and om.can_send_messages(step, 1):
+                            om.mark_pending_cancel(cid)
+                            om.record_messages(step, 1)
+                            latency_pipe.setdefault(step + mm_latency, []).append(
+                                (ag.agent_id, "CANCEL", {"cid": cid, "exch_id": mo.exchange_order_id})
+                            )
+
+                pend_b, pend_s = om.pending_exposure()
+                safe_quote = ag.risk_guard.sanitize(
+                    raw_quote,
+                    acc,
+                    mark_price=snapshot.mid_price,
+                    book_best_bid_ticks=lob.best_bid_ticks(),
+                    book_best_ask_ticks=lob.best_ask_ticks(),
+                    tick_size=cfg.tick_size,
+                    pending_buy_qty=pend_b,
+                    pending_sell_qty=pend_s,
                 )
-            if safe_quote.ask_ticks is not None and safe_quote.ask_qty > 0:
-                lob.submit_order(
-                    ag.agent_id,
-                    Side.SELL,
-                    safe_quote.ask_qty,
-                    OrderType.LIMIT,
-                    price_ticks=safe_quote.ask_ticks,
-                    post_only=cfg.risk_limits.post_only,
-                )
+                t1_ns = time.perf_counter_ns()
+                latencies_ns[ag.agent_id].append(t1_ns - t0_ns)
+
+                cur_b_px, cur_b_q, cur_a_px, cur_a_q = om.active_quote()
+                if cur_b_px is None and safe_quote.bid_ticks is not None and safe_quote.bid_qty > 0 and om.can_send_messages(step, 1):
+                    cid_b = om.register_new(Side.BUY, safe_quote.bid_ticks, safe_quote.bid_qty, step, exchange_order_id=None)
+                    om.record_messages(step, 1)
+                    latency_pipe.setdefault(step + mm_latency, []).append(
+                        (ag.agent_id, "SUBMIT", {"cid": cid_b, "side": Side.BUY, "px_ticks": safe_quote.bid_ticks, "qty": safe_quote.bid_qty})
+                    )
+                if cur_a_px is None and safe_quote.ask_ticks is not None and safe_quote.ask_qty > 0 and om.can_send_messages(step, 1):
+                    cid_a = om.register_new(Side.SELL, safe_quote.ask_ticks, safe_quote.ask_qty, step, exchange_order_id=None)
+                    om.record_messages(step, 1)
+                    latency_pipe.setdefault(step + mm_latency, []).append(
+                        (ag.agent_id, "SUBMIT", {"cid": cid_a, "side": Side.SELL, "px_ticks": safe_quote.ask_ticks, "qty": safe_quote.ask_qty})
+                    )
+
+            live_b, live_s = lob.resting_exposure(ag.agent_id)
+            if live_b > 0 and live_s > 0:
+                two_sided_steps[ag.agent_id] += 1
 
         # Execute external market and adversarial order flow against resting MM quotes
         telemetry = flow.execute_market_flow(lob, step=step)
@@ -238,11 +476,21 @@ def run_tournament(
             mid_prices=mid_prices,
             trades=lob.trades,
             latencies_ns=latencies_ns[ag.agent_id],
+            two_sided_steps=two_sided_steps[ag.agent_id],
+            total_steps=cfg.n_steps,
         )
         leaderboard.append(metrics)
 
     # Rank primarily by Net PnL (descending), tie-break by Sharpe
     leaderboard.sort(key=lambda m: (m.net_pnl, m.sharpe_ratio), reverse=True)
+
+    hasher = hashlib.sha256()
+    hasher.update(f"{cfg.regime.value}:{cfg.seed}:{cfg.n_steps}:{mm_latency}".encode("utf-8"))
+    for tr in lob.trades:
+        hasher.update(f"|{tr.trade_id},{tr.timestamp},{tr.price_ticks},{tr.qty},{tr.aggressor_id},{tr.maker_id}".encode("utf-8"))
+    for m in leaderboard:
+        hasher.update(f"|{m.agent_id}:{m.net_pnl:.2f}:{m.num_fills}".encode("utf-8"))
+    replay_digest = hasher.hexdigest()[:16]
 
     elapsed_ms = (time.perf_counter() - t_start) * 1_000.0
     invariants = InvariantAudit(
@@ -282,12 +530,14 @@ def run_tournament(
             for k, v in equity_curves.items()
         },
         inventory_curves={k: [inventory_curves[k][i] for i in sample_idx] for k in inventory_curves},
+        replay_digest=replay_digest,
     )
 
 
 def run_multi_regime_benchmark(
     seeds: Sequence[int] = (42, 101, 2026),
     n_steps: int = 1500,
+    factories_fn: Optional[Callable[[], Sequence[AgentFactory]]] = None,
 ) -> Dict[str, Any]:
     """Run out-of-sample head-to-head tournaments across all market regimes and seeds."""
     regimes = [
@@ -307,10 +557,13 @@ def run_multi_regime_benchmark(
         regime_dds: Dict[str, List[float]] = {}
         regime_mk5: Dict[str, List[float]] = {}
         regime_lat99: Dict[str, List[float]] = {}
+        regime_uptimes: Dict[str, List[float]] = {}
+        regime_as_costs: Dict[str, List[float]] = {}
         all_invs_ok = True
 
         for seed in seeds:
-            res = run_tournament(SimulationConfig(n_steps=n_steps, seed=int(seed), regime=regime))
+            active_factories = list(factories_fn()) if factories_fn is not None else default_agent_factories()
+            res = run_tournament(SimulationConfig(n_steps=n_steps, seed=int(seed), regime=regime), factories=active_factories)
             all_invs_ok = all_invs_ok and res.invariants.all_passed
             for m in res.leaderboard:
                 regime_pnls.setdefault(m.agent_id, []).append(m.net_pnl)
@@ -318,14 +571,18 @@ def run_multi_regime_benchmark(
                 regime_dds.setdefault(m.agent_id, []).append(m.max_drawdown)
                 regime_mk5.setdefault(m.agent_id, []).append(m.markout_5_bps)
                 regime_lat99.setdefault(m.agent_id, []).append(m.latency_p99_us)
+                regime_uptimes.setdefault(m.agent_id, []).append(m.two_sided_uptime_pct)
+                regime_as_costs.setdefault(m.agent_id, []).append(m.adverse_selection_cost)
 
                 agg = aggregate.setdefault(
                     m.agent_id,
-                    {"total_pnl": 0.0, "wins": 0.0, "sharpe_sum": 0.0, "dd_max": 0.0, "runs": 0.0},
+                    {"total_pnl": 0.0, "wins": 0.0, "sharpe_sum": 0.0, "dd_max": 0.0, "uptime_sum": 0.0, "as_cost_sum": 0.0, "runs": 0.0},
                 )
                 agg["total_pnl"] += m.net_pnl
                 agg["sharpe_sum"] += m.sharpe_ratio
                 agg["dd_max"] = max(agg["dd_max"], m.max_drawdown)
+                agg["uptime_sum"] += m.two_sided_uptime_pct
+                agg["as_cost_sum"] += m.adverse_selection_cost
                 agg["runs"] += 1.0
             if res.leaderboard:
                 aggregate[res.leaderboard[0].agent_id]["wins"] += 1.0
@@ -339,6 +596,8 @@ def run_multi_regime_benchmark(
                     "mean_sharpe": round(float(np.mean(regime_sharpes[aid])), 3),
                     "mean_max_dd": round(float(np.mean(regime_dds[aid])), 2),
                     "mean_markout_5_bps": round(float(np.mean(regime_mk5[aid])), 3),
+                    "mean_uptime_pct": round(float(np.mean(regime_uptimes[aid])), 1),
+                    "mean_as_cost": round(float(np.mean(regime_as_costs[aid])), 2),
                     "mean_p99_us": round(float(np.mean(regime_lat99[aid])), 2),
                 }
             )
@@ -361,6 +620,8 @@ def run_multi_regime_benchmark(
                 "mean_pnl_per_run": round(stats["total_pnl"] / n, 2),
                 "mean_sharpe": round(stats["sharpe_sum"] / n, 3),
                 "worst_drawdown": round(stats["dd_max"], 2),
+                "mean_uptime_pct": round(stats["uptime_sum"] / n, 1),
+                "mean_as_cost": round(stats["as_cost_sum"] / n, 2),
                 "tournament_wins": int(stats["wins"]),
                 "total_runs": int(n),
             }

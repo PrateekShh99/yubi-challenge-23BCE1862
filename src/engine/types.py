@@ -195,4 +195,5 @@ class SimulationConfig:
     quote_stuff_intensity: float = 1.0
     background_lp_depth: int = 40
     background_lp_offset_ticks: int = 12
+    mm_latency_steps: int = 0
     risk_limits: RiskLimits = field(default_factory=RiskLimits)

@@ -9,7 +9,8 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY pyproject.toml run.py README.md SUBMISSION.md ./
+COPY pyproject.toml run.py calibrate.py README.md SUBMISSION.md ./
+COPY config/ ./config/
 COPY src/ ./src/
 COPY tests/ ./tests/
 
