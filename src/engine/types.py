@@ -107,6 +107,8 @@ class BookSnapshot:
     recent_trades: Tuple[Trade, ...]
     cancel_count_step: int = 0
     add_count_step: int = 0
+    maker_fee_bps: float = -0.2
+    remaining_steps: Optional[int] = None
 
 
 @dataclass(frozen=True, slots=True)

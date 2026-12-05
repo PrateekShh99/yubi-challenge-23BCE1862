@@ -196,3 +196,40 @@ class PredatoryBaiterMM(MarketMakerAgent):
             ask_qty=ask_qty,
             reason=f"baiter,imb={imb:+.2f}",
         )
+
+
+class LatencyArbMM(MarketMakerAgent):
+    """Short-horizon momentum/latency-arbitrage rival exploiting stale passive quotes."""
+
+    def __init__(
+        self,
+        agent_id: str = "LatencyArbMM",
+        limits: Optional[RiskLimits] = None,
+        base_qty: int = 8,
+    ) -> None:
+        super().__init__(agent_id=agent_id, limits=limits or RiskLimits())
+        self.base_qty = base_qty
+        self._m1: Optional[float] = None
+        self._m2: Optional[float] = None
+
+    def compute_quote(self, snapshot: BookSnapshot, account: AgentAccount) -> Quote:
+        tick = max(1e-9, snapshot.tick_size)
+        mid = snapshot.mid_price / tick
+        momentum = (mid - self._m2) if self._m2 is not None else 0.0
+        self._m2 = self._m1
+        self._m1 = mid
+
+        # Lean aggressively in momentum direction + inventory unwind
+        lean = max(-12.0, min(12.0, 0.7 * momentum - 0.06 * float(account.inventory)))
+        center = mid + lean
+        half = 1.5 if abs(momentum) < 1.5 else 2.5
+
+        bid_ticks = max(1, int(math.floor(center - half)))
+        ask_ticks = max(bid_ticks + 1, int(math.ceil(center + half)))
+        return Quote(
+            bid_ticks=bid_ticks,
+            bid_qty=self.base_qty,
+            ask_ticks=ask_ticks,
+            ask_qty=self.base_qty,
+            reason=f"lat_arb,mom={momentum:+.2f}",
+        )

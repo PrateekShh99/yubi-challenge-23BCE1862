@@ -10,6 +10,7 @@ import numpy as np
 from src.agents import (
     AdversarialMM,
     AggressiveASMM,
+    LatencyArbMM,
     MarketMakerAgent,
     NaiveSymmetricMM,
     PennyJumperMM,
@@ -92,6 +93,22 @@ def final_round_factories() -> List[AgentFactory]:
     ]
 
 
+def self_play_factories() -> List[AgentFactory]:
+    """6-agent self-play stress lineup: AdversarialMM vs clones, LatencyArb, and Predators."""
+    return [
+        lambda limits: AdversarialMM(agent_id="AdversarialMM", limits=limits),
+        lambda limits: AdversarialMM(
+            agent_id="AdversarialMM_Tight", limits=limits, base_gamma=0.022, tox_widen_coef=1.6
+        ),
+        lambda limits: AdversarialMM(
+            agent_id="AdversarialMM_Wide", limits=limits, base_gamma=0.050, tox_widen_coef=2.6
+        ),
+        lambda limits: LatencyArbMM(agent_id="LatencyArbMM", limits=limits),
+        lambda limits: PredatoryBaiterMM(agent_id="PredatoryBaiterMM", limits=limits),
+        lambda limits: AggressiveASMM(agent_id="AggressiveASMM", limits=limits),
+    ]
+
+
 def run_tournament(
     config: Optional[SimulationConfig] = None,
     factories: Optional[Sequence[AgentFactory]] = None,
@@ -132,7 +149,7 @@ def run_tournament(
     for step in range(cfg.n_steps):
         # Randomize agent quote refresh order per step to eliminate positional latency bias
         order_idx = order_rng.permutation(len(agents))
-        snapshot = lob.snapshot(depth=5)
+        snapshot = lob.snapshot(depth=5, remaining_steps=cfg.n_steps - step)
 
         for idx in order_idx:
             ag = agents[int(idx)]

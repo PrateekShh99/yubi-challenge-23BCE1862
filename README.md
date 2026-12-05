@@ -42,8 +42,9 @@ yubi-challenge/
 │   ├── agents/
 │   │   ├── signals.py        # O(1) VPIN, OFI, spoof-resistant microprice, EWMA vol
 │   │   ├── base.py           # Abstract agent interface & PreTradeRiskGuard
-│   │   ├── adversarial_mm.py # Toxicity-adaptive, queue-aware & self-calibrating MM
-│   │   └── baselines.py      # Naive, VanillaAS, PennyJumper, AggressiveAS, PredatoryBaiter
+│   │   ├── adapter.py        # Generic live-exchange dict/JSON quoting bridge
+│   │   ├── adversarial_mm.py # Fee-aware, queue-stepping & self-calibrating MM
+│   │   └── baselines.py      # Naive, VanillaAS, PennyJumper, AggressiveAS, Baiter, LatencyArb
 │   ├── tournament/
 │   │   ├── metrics.py        # Net PnL, Sharpe/Sortino, MaxDD, Markouts (+1/+5/+20), p99
 │   │   └── runner.py         # Deterministic multi-agent tournament & regime suite
@@ -83,16 +84,16 @@ docker build -t yubi-adversarial-mm . && docker run --rm yubi-adversarial-mm
 ### Additional Commands
 
 - **Run automated test suite only:** `pytest -v`
-- **Launch Live Tournament Dashboard UI:** `uvicorn src.api.app:app --host 0.0.0.0 --port 8000` (open `http://localhost:8000`)
+- **Launch Live Tournament Dashboard & Adapter Sidecar:** `uvicorn src.api.app:app --host 0.0.0.0 --port 8000` (open `http://localhost:8000`, adapter at `POST /api/adapter/quote`)
 
 ## Latest Verified Benchmark Summary
 
-- **Invariant Verification:** `14/14` `pytest` tests passing (including `hypothesis` property-based fuzzing); `0` inventory breaches, `0` crossed books, `0` self-trades, cash conservation error `< 1e-5`.
+- **Invariant Verification:** `15/15` `pytest` tests passing (including `hypothesis` fuzzing, `LiveExchangeAdapter`, positive maker-fee floor, and end-of-round flattening); `0` inventory breaches, `0` crossed books, `0` self-trades, cash conservation error `< 1e-5`.
 - **Featured Mixed Adversarial Tournament (2,000 ticks, seed 42):**
-  - `#1 AdversarialMM`: **+$8.61** Net PnL | Sharpe **1.521** | MaxDD **$7.44** | Markout +5 **+0.218 bps** | p99 latency **138.02 µs**
-  - `#2 NaiveSymmetricMM`: **-$14.56** | Sharpe **-0.290** | MaxDD **$130.11**
-  - `#3 VanillaASMM`: **-$26.56** | Sharpe **-2.221** | MaxDD **$34.69**
-  - `#4 PennyJumperMM`: **-$149.07** | Sharpe **-3.954** | MaxDD **$156.84**
+  - `#1 AdversarialMM`: **+$20.13** Net PnL | Sharpe **3.676** | MaxDD **$5.00** | Markout +5 **+0.413 bps** | p99 latency **104.70 µs**
+  - `#2 VanillaASMM`: **-$39.61** | Sharpe **-3.303** | MaxDD **$42.13**
+  - `#3 NaiveSymmetricMM`: **-$151.56** | Sharpe **-2.915** | MaxDD **$179.74**
+  - `#4 PennyJumperMM`: **-$208.55** | Sharpe **-5.941** | MaxDD **$219.33**
 - **6-Agent Live Final Arena (Mixed Adversarial, seed 2026, incl. Predatory & Aggressive Rivals):**
-  - `#1 AdversarialMM` (**-$10.27**, MaxDD **$13.60**, p99 **121.70 µs**) vs. `#2 PredatoryBaiterMM` (**-$54.90**), `#3 VanillaASMM` (**-$87.55**), `#4 AggressiveASMM` (**-$121.92**), `#5 PennyJumperMM` (**-$137.20**), `#6 NaiveSymmetricMM` (**-$297.29**).
-- **Multi-Regime Suite (6 regimes × 3 unseen seeds = 18 tournaments):** `AdversarialMM` won **16/18** runs with **+$216.86** cumulative PnL, **3.243** mean Sharpe, and **$14.82** worst-case drawdown (vs. -$305.06 cumulative PnL and $51.98 worst DD for `VanillaASMM`).
+  - `#1 AdversarialMM` (**-$6.63**, MaxDD **$9.70**, Mk+5 **+0.171 bps**, p99 **105.51 µs**) vs. `#2 PredatoryBaiterMM` (**-$65.52**), `#3 VanillaASMM` (**-$78.80**), `#4 AggressiveASMM` (**-$124.34**), `#5 PennyJumperMM` (**-$127.64**), `#6 NaiveSymmetricMM` (**-$354.72**).
+- **Multi-Regime Suite (6 regimes × 3 unseen seeds = 18 tournaments):** `AdversarialMM` won **15/18** runs with **+$232.24** cumulative PnL, **3.432** mean Sharpe, and **$15.93** worst-case drawdown (vs. -$228.25 cumulative PnL and $50.48 worst DD for `VanillaASMM`).

@@ -10,7 +10,12 @@ import time
 import pytest
 
 from src.engine.types import MarketRegime, SimulationConfig
-from src.tournament.runner import final_round_factories, run_multi_regime_benchmark, run_tournament
+from src.tournament.runner import (
+    final_round_factories,
+    run_multi_regime_benchmark,
+    run_tournament,
+    self_play_factories,
+)
 
 
 def main() -> int:
@@ -20,14 +25,14 @@ def main() -> int:
     print("=" * 78)
 
     # 1. Execute automated unit, edge-case & invariant test suite
-    print("\n[1/4] Running Automated Invariant & Edge-Case Verification Suite (pytest)...")
+    print("\n[1/5] Running Automated Invariant & Edge-Case Verification Suite (pytest)...")
     exit_code = pytest.main(["-q", "tests"])
     if exit_code != 0:
         print("ERROR: Invariant test suite failed!", file=sys.stderr)
         return int(exit_code)
 
     # 2. Run featured Head-to-Head Tournament (Mixed Adversarial Regime)
-    print("\n[2/4] Running Featured Head-to-Head Tournament (Mixed Adversarial, 2000 ticks)...")
+    print("\n[2/5] Running Featured Head-to-Head Tournament (Mixed Adversarial, 2000 ticks)...")
     featured = run_tournament(SimulationConfig(n_steps=2000, seed=42, regime=MarketRegime.MIXED_ADVERSARIAL))
     print(f"Elapsed: {featured.elapsed_ms:.1f} ms | Invariants Passed: {featured.invariants.all_passed}")
     print(
@@ -42,7 +47,7 @@ def main() -> int:
         )
 
     # 3. Run 6-Agent Live Final Round Simulation (incl. Aggressive & Predatory Rivals)
-    print("\n[3/4] Running 6-Agent Live Final Arena (Predatory & Aggressive Rivals, 2000 ticks)...")
+    print("\n[3/5] Running 6-Agent Live Final Arena (Predatory & Aggressive Rivals, 2000 ticks)...")
     final_arena = run_tournament(
         SimulationConfig(n_steps=2000, seed=2026, regime=MarketRegime.MIXED_ADVERSARIAL),
         factories=final_round_factories(),
@@ -59,8 +64,21 @@ def main() -> int:
             f"{m.max_drawdown:>10.2f} {m.markout_5_bps:>10.3f} {m.latency_p99_us:>9.2f}"
         )
 
-    # 4. Run Out-of-Sample Multi-Regime Benchmark (6 regimes x 3 unseen seeds)
-    print("\n[4/4] Running Out-of-Sample Multi-Regime Stress Benchmark (6 Regimes x 3 Seeds)...")
+    # 4. Run 6-Agent Self-Play Arena (Clones + LatencyArbMM + PredatoryBaiterMM)
+    print("\n[4/5] Running 6-Agent Clone Self-Play & Latency-Arb Arena (2000 ticks)...")
+    self_play = run_tournament(
+        SimulationConfig(n_steps=2000, seed=77, regime=MarketRegime.MIXED_ADVERSARIAL),
+        factories=self_play_factories(),
+    )
+    print(f"Elapsed: {self_play.elapsed_ms:.1f} ms | Invariants Passed: {self_play.invariants.all_passed}")
+    for idx, m in enumerate(self_play.leaderboard, start=1):
+        print(
+            f"  #{idx} {m.agent_id:<20} PnL=${m.net_pnl:>8.2f} | Sharpe={m.sharpe_ratio:>6.2f} "
+            f"| MaxDD=${m.max_drawdown:>6.2f} | Mk+5={m.markout_5_bps:>6.2f}bps"
+        )
+
+    # 5. Run Out-of-Sample Multi-Regime Benchmark (6 regimes x 3 unseen seeds)
+    print("\n[5/5] Running Out-of-Sample Multi-Regime Stress Benchmark (6 Regimes x 3 Seeds)...")
     benchmark = run_multi_regime_benchmark(seeds=(42, 101, 2026), n_steps=1500)
 
     print("\nOverall Multi-Regime Standings (18 Tournaments):")
@@ -91,6 +109,7 @@ def main() -> int:
     report = {
         "featured_tournament": featured.to_dict(),
         "final_round_arena": final_arena.to_dict(),
+        "self_play_arena": self_play.to_dict(),
         "multi_regime_benchmark": benchmark,
     }
     report_path = out_dir / "benchmark_report.json"

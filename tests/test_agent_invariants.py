@@ -150,3 +150,64 @@ def test_closed_loop_markout_calibration_and_queue_behavior() -> None:
     agent.on_step(_make_snapshot(timestamp=8, bid_ticks=9948, ask_ticks=9952), acc)
     assert agent._own_markout_ewma < -0.10
     assert agent._markout_spread_mult > 1.0
+
+
+def test_fee_floor_and_end_of_round_flattening() -> None:
+    from src.agents import LiveExchangeAdapter
+
+    limits = RiskLimits(max_inventory=100, max_order_qty=15, min_spread_ticks=1)
+    agent = AdversarialMM(agent_id="AdversarialMM", limits=limits)
+    acc = AgentAccount("AdversarialMM", initial_cash=100_000.0, cash=100_000.0, inventory=8)
+
+    # Positive maker fee (+1.5 bps at $100 = 1.5 ticks per fill) must widen half-spread above fee floor
+    snap_fee = BookSnapshot(
+        timestamp=1,
+        tick_size=0.01,
+        best_bid_ticks=9998,
+        best_ask_ticks=10002,
+        best_bid_qty=10,
+        best_ask_qty=10,
+        mid_price=100.0,
+        microprice=100.0,
+        spread_ticks=4,
+        bids=(PriceLevel(9998, 99.98, 10, 1),),
+        asks=(PriceLevel(10002, 100.02, 10, 1),),
+        recent_trades=(),
+        maker_fee_bps=1.5,
+        remaining_steps=5,
+    )
+    q_eod = agent.on_step(snap_fee, acc)
+    # In final 5 steps with inventory=8, bid (inventory-increasing) must be suppressed
+    assert q_eod.bid_qty == 0 and q_eod.bid_ticks is None
+    assert q_eod.ask_qty > 0 and q_eod.ask_ticks is not None
+
+    # Flat account under +1.5 bps maker fee must maintain spread >= 4 ticks (>= 2 * 1.5)
+    acc_flat = AgentAccount("AdversarialMM", initial_cash=100_000.0, cash=100_000.0, inventory=0)
+    snap_fee_open = BookSnapshot(
+        timestamp=2,
+        tick_size=0.01,
+        best_bid_ticks=9999,
+        best_ask_ticks=10001,
+        best_bid_qty=10,
+        best_ask_qty=10,
+        mid_price=100.0,
+        microprice=100.0,
+        spread_ticks=2,
+        bids=(PriceLevel(9999, 99.99, 10, 1),),
+        asks=(PriceLevel(10001, 100.01, 10, 1),),
+        recent_trades=(),
+        maker_fee_bps=1.5,
+        remaining_steps=None,
+    )
+    q_fee = agent.on_step(snap_fee_open, acc_flat)
+    assert q_fee.bid_ticks is not None and q_fee.ask_ticks is not None
+    assert (q_fee.ask_ticks - q_fee.bid_ticks) >= 4
+
+    # LiveExchangeAdapter handles valid and malformed payloads safely
+    adapter = LiveExchangeAdapter()
+    ok = adapter.on_market_payload(
+        {"best_bid": 99.98, "best_ask": 100.02, "inventory": 0, "cash": 100000.0, "tick_size": 0.01}
+    )
+    assert ok["bid_price"] < ok["ask_price"]
+    bad = adapter.on_market_payload({"best_bid": "not-a-number"})
+    assert bad["bid_qty"] == 0 and bad["ask_qty"] == 0

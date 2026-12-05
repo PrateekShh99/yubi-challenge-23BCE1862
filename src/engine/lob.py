@@ -385,7 +385,7 @@ class LimitOrderBook:
                 cancelled += 1
         return cancelled
 
-    def snapshot(self, depth: int = 5) -> BookSnapshot:
+    def snapshot(self, depth: int = 5, remaining_steps: Optional[int] = None) -> BookSnapshot:
         """Build an immutable L1/L2 snapshot of the current book state."""
         bids: List[PriceLevel] = []
         for tick in reversed(self._bid_prices[-depth:]):
@@ -430,6 +430,8 @@ class LimitOrderBook:
             recent_trades=recent,
             cancel_count_step=self._prev_step_cancels + self._step_cancels,
             add_count_step=self._prev_step_adds + self._step_adds,
+            maker_fee_bps=self.maker_fee_bps,
+            remaining_steps=remaining_steps,
         )
 
     def total_inventory_imbalance(self) -> int:

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from src.api.app import app
 from src.engine.types import MarketRegime, SimulationConfig
-from src.tournament.runner import final_round_factories, run_tournament
+from src.tournament.runner import final_round_factories, run_tournament, self_play_factories
 
 
 def test_tournament_deterministic_replay_parity() -> None:
@@ -78,10 +78,17 @@ def test_fastapi_dashboard_and_endpoints() -> None:
     assert r_final.status_code == 200
     assert len(r_final.json()["leaderboard"]) == 6
 
+    r_adapter = client.post(
+        "/api/adapter/quote",
+        json={"best_bid": 99.98, "best_ask": 100.02, "inventory": 0, "cash": 100000.0, "tick_size": 0.01},
+    )
+    assert r_adapter.status_code == 200
+    assert r_adapter.json()["bid_price"] < r_adapter.json()["ask_price"]
+
 
 def test_final_round_six_agents_and_fee_tick_generalization() -> None:
-    # Verify 6-agent final round with non-standard tick_size=0.05 and zero maker rebates
-    for tick_size, maker_bps in ((0.05, 0.0), (0.01, -0.2)):
+    # Verify 6-agent final round and self-play across varied ticks and positive maker fees
+    for tick_size, maker_bps in ((0.05, 0.0), (0.25, 0.8), (0.01, -0.2)):
         res = run_tournament(
             SimulationConfig(
                 n_steps=600,
@@ -90,7 +97,7 @@ def test_final_round_six_agents_and_fee_tick_generalization() -> None:
                 maker_fee_bps=maker_bps,
                 regime=MarketRegime.MIXED_ADVERSARIAL,
             ),
-            factories=final_round_factories(),
+            factories=self_play_factories(),
         )
         assert res.invariants.all_passed is True
         assert len(res.leaderboard) == 6

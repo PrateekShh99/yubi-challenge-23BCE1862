@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from src.agents.adapter import LiveExchangeAdapter
 from src.engine.types import MarketRegime, SimulationConfig
 from src.tournament.runner import (
     TournamentResult,
     default_agent_factories,
     final_round_factories,
     run_tournament,
+    self_play_factories,
 )
 
 app = FastAPI(
@@ -22,13 +24,14 @@ app = FastAPI(
 )
 
 _LATEST_RESULT: Optional[TournamentResult] = None
+_LIVE_ADAPTER = LiveExchangeAdapter()
 
 
 class TournamentRequest(BaseModel):
     regime: MarketRegime = MarketRegime.MIXED_ADVERSARIAL
     seed: int = Field(default=42, ge=0, le=1_000_000)
     n_steps: int = Field(default=1500, ge=100, le=20_000)
-    arena: str = Field(default="standard", pattern="^(standard|final_round)$")
+    arena: str = Field(default="standard", pattern="^(standard|final_round|self_play)$")
 
 
 @app.get("/health")
@@ -36,12 +39,23 @@ def health() -> dict:
     return {"status": "ok", "service": "yubi-adversarial-mm"}
 
 
+@app.post("/api/adapter/quote")
+def api_adapter_quote(payload: Dict[str, Any]) -> dict:
+    """Live exchange sidecar endpoint translating external book state into safe quotes."""
+    return _LIVE_ADAPTER.on_market_payload(payload)
+
+
 @app.post("/api/tournament/run")
 def api_run_tournament(req: TournamentRequest) -> dict:
     global _LATEST_RESULT
     try:
         cfg = SimulationConfig(n_steps=req.n_steps, seed=req.seed, regime=req.regime)
-        factories = final_round_factories() if req.arena == "final_round" else default_agent_factories()
+        if req.arena == "final_round":
+            factories = final_round_factories()
+        elif req.arena == "self_play":
+            factories = self_play_factories()
+        else:
+            factories = default_agent_factories()
         _LATEST_RESULT = run_tournament(cfg, factories=factories)
         return _LATEST_RESULT.to_dict()
     except Exception as exc:
@@ -107,6 +121,7 @@ def dashboard() -> str:
       <select id="arena">
         <option value="standard" selected>Standard Arena (4 Agents)</option>
         <option value="final_round">Final Round (6 Agents)</option>
+        <option value="self_play">Self-Play Clones (6 Agents)</option>
       </select>
       <select id="regime">
         <option value="mixed_adversarial" selected>Mixed Adversarial</option>
@@ -152,6 +167,9 @@ def dashboard() -> str:
 <script>
 const COLORS = {
   AdversarialMM: '#4cc9f0',
+  AdversarialMM_Tight: '#38bdf8',
+  AdversarialMM_Wide: '#818cf8',
+  LatencyArbMM: '#f472b6',
   AggressiveASMM: '#2ec4b6',
   PredatoryBaiterMM: '#f77f00',
   VanillaASMM: '#ffca3a',

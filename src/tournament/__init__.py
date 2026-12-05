@@ -8,6 +8,7 @@ from src.tournament.runner import (
     final_round_factories,
     run_multi_regime_benchmark,
     run_tournament,
+    self_play_factories,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "final_round_factories",
     "run_multi_regime_benchmark",
     "run_tournament",
+    "self_play_factories",
 ]
