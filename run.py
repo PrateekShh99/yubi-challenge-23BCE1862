@@ -10,7 +10,7 @@ import time
 import pytest
 
 from src.engine.types import MarketRegime, SimulationConfig
-from src.tournament.runner import run_multi_regime_benchmark, run_tournament
+from src.tournament.runner import final_round_factories, run_multi_regime_benchmark, run_tournament
 
 
 def main() -> int:
@@ -20,14 +20,14 @@ def main() -> int:
     print("=" * 78)
 
     # 1. Execute automated unit, edge-case & invariant test suite
-    print("\n[1/3] Running Automated Invariant & Edge-Case Verification Suite (pytest)...")
+    print("\n[1/4] Running Automated Invariant & Edge-Case Verification Suite (pytest)...")
     exit_code = pytest.main(["-q", "tests"])
     if exit_code != 0:
         print("ERROR: Invariant test suite failed!", file=sys.stderr)
         return int(exit_code)
 
     # 2. Run featured Head-to-Head Tournament (Mixed Adversarial Regime)
-    print("\n[2/3] Running Featured Head-to-Head Tournament (Mixed Adversarial, 2000 ticks)...")
+    print("\n[2/4] Running Featured Head-to-Head Tournament (Mixed Adversarial, 2000 ticks)...")
     featured = run_tournament(SimulationConfig(n_steps=2000, seed=42, regime=MarketRegime.MIXED_ADVERSARIAL))
     print(f"Elapsed: {featured.elapsed_ms:.1f} ms | Invariants Passed: {featured.invariants.all_passed}")
     print(
@@ -41,8 +41,26 @@ def main() -> int:
             f"{m.max_drawdown:>10.2f} {m.markout_5_bps:>10.3f} {m.markout_20_bps:>11.3f} {m.latency_p99_us:>9.2f}"
         )
 
-    # 3. Run Out-of-Sample Multi-Regime Benchmark (6 regimes x 3 unseen seeds)
-    print("\n[3/3] Running Out-of-Sample Multi-Regime Stress Benchmark (6 Regimes x 3 Seeds)...")
+    # 3. Run 6-Agent Live Final Round Simulation (incl. Aggressive & Predatory Rivals)
+    print("\n[3/4] Running 6-Agent Live Final Arena (Predatory & Aggressive Rivals, 2000 ticks)...")
+    final_arena = run_tournament(
+        SimulationConfig(n_steps=2000, seed=2026, regime=MarketRegime.MIXED_ADVERSARIAL),
+        factories=final_round_factories(),
+    )
+    print(f"Elapsed: {final_arena.elapsed_ms:.1f} ms | Invariants Passed: {final_arena.invariants.all_passed}")
+    print(
+        f"{'Rank':<5} {'Agent':<18} {'Net PnL ($)':>12} {'Sharpe':>8} "
+        f"{'MaxDD ($)':>10} {'Mk+5(bps)':>10} {'p99(us)':>9}"
+    )
+    print("-" * 76)
+    for idx, m in enumerate(final_arena.leaderboard, start=1):
+        print(
+            f"{idx:<5} {m.agent_id:<18} {m.net_pnl:>12.2f} {m.sharpe_ratio:>8.3f} "
+            f"{m.max_drawdown:>10.2f} {m.markout_5_bps:>10.3f} {m.latency_p99_us:>9.2f}"
+        )
+
+    # 4. Run Out-of-Sample Multi-Regime Benchmark (6 regimes x 3 unseen seeds)
+    print("\n[4/4] Running Out-of-Sample Multi-Regime Stress Benchmark (6 Regimes x 3 Seeds)...")
     benchmark = run_multi_regime_benchmark(seeds=(42, 101, 2026), n_steps=1500)
 
     print("\nOverall Multi-Regime Standings (18 Tournaments):")
@@ -70,7 +88,11 @@ def main() -> int:
 
     out_dir = Path("artifacts")
     out_dir.mkdir(parents=True, exist_ok=True)
-    report = {"featured_tournament": featured.to_dict(), "multi_regime_benchmark": benchmark}
+    report = {
+        "featured_tournament": featured.to_dict(),
+        "final_round_arena": final_arena.to_dict(),
+        "multi_regime_benchmark": benchmark,
+    }
     report_path = out_dir / "benchmark_report.json"
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
 

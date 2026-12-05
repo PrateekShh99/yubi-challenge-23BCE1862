@@ -5,6 +5,7 @@ from src.tournament.runner import (
     InvariantAudit,
     TournamentResult,
     default_agent_factories,
+    final_round_factories,
     run_multi_regime_benchmark,
     run_tournament,
 )
@@ -15,6 +16,7 @@ __all__ = [
     "TournamentResult",
     "compute_agent_metrics",
     "default_agent_factories",
+    "final_round_factories",
     "run_multi_regime_benchmark",
     "run_tournament",
 ]

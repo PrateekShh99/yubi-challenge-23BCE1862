@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 import math
-from typing import Optional
+from typing import Deque, Optional, Tuple
 
 from src.agents.base import MarketMakerAgent
 from src.agents.signals import MicrostructureSignalEngine, SignalState
@@ -12,18 +13,18 @@ from src.engine.types import AgentAccount, BookSnapshot, Quote, RiskLimits
 
 class AdversarialMM(MarketMakerAgent):
     """Adversarial Market-Making Agent combining Avellaneda-Stoikov inventory control
-    with online VPIN toxicity widening, directional OFI skew, and size shading.
+    with online VPIN/OFI toxicity defense, BBO queue-aware stepping, and closed-loop
+    self-markout calibration.
 
     Core formulation:
-    1. Dynamic risk aversion:
-       gamma_eff = gamma_0 * (1 + 1.8 * (q / Q_max)^2) * (1 + 2.4 * vpin)
-    2. Reservation price with informed-flow drift lean:
-       r_t = fair_t - q * gamma_eff * sigma_t^2 * tau + drift_lean
-    3. Optimal Avellaneda-Stoikov half-spread + asymmetric toxicity buffer:
-       delta_base = (1 / gamma_eff) * ln(1 + gamma_eff / kappa) + 0.5 * gamma_eff * sigma_t^2 * tau
-       delta_bid = delta_base * (1 + tox_widen * vpin) * (1 + asym_widen * bid_toxicity)
-       delta_ask = delta_base * (1 + tox_widen * vpin) * (1 + asym_widen * ask_toxicity)
-    4. Inventory & toxicity size shading on threatened side.
+    1. Dynamic risk aversion (with inventory-age urgency):
+       gamma_eff = gamma_0 * (1 + 1.8 * (q / Q_max)^2) * (1 + 2.4 * vpin) * age_mult
+    2. Reservation price with probe-resistant informed-flow drift lean:
+       r_t = fair_t - clip(q * gamma_eff * sigma_t^2 * tau) + drift_lean
+    3. Optimal Avellaneda-Stoikov half-spread + closed-loop own-markout multiplier:
+       delta_base = max(min_vol_spread, as_half) * markout_spread_mult
+    4. Regime-gated BBO queue stepping (step inside in calm, hide behind herd in toxic).
+    5. Inventory & toxicity size shading with panic-side quote pulling.
     """
 
     def __init__(
@@ -47,42 +48,86 @@ class AdversarialMM(MarketMakerAgent):
         self.signals = MicrostructureSignalEngine()
         self.last_signal: Optional[SignalState] = None
 
+        # Closed-loop own-fill markout feedback & inventory-age tracking
+        self._pending_markouts: Deque[Tuple[int, int, float]] = deque(maxlen=64)
+        self._own_markout_ewma: float = 0.0
+        self._markout_spread_mult: float = 1.0
+        self._inv_hold_steps: int = 0
+        self._prev_inv_sign: int = 0
+
+    def _update_closed_loop_calibration(self, snapshot: BookSnapshot, mid_ticks: float, inv: int) -> None:
+        tick = snapshot.tick_size if snapshot.tick_size > 0 else 0.01
+
+        # Inventory holding age tracking
+        inv_sign = 1 if inv > 0 else (-1 if inv < 0 else 0)
+        if inv_sign != 0 and inv_sign == self._prev_inv_sign:
+            self._inv_hold_steps = min(200, self._inv_hold_steps + 1)
+        else:
+            self._inv_hold_steps = 0
+        self._prev_inv_sign = inv_sign
+
+        # Record own maker fills from public trade tape
+        for tr in snapshot.recent_trades:
+            if tr.maker_id == self.agent_id:
+                maker_sign = -tr.aggressor_side.sign
+                self._pending_markouts.append((tr.timestamp, maker_sign, tr.price / tick))
+
+        # Evaluate fills that have aged >= 5 ticks
+        while self._pending_markouts and (snapshot.timestamp - self._pending_markouts[0][0]) >= 5:
+            _, side_sign, fill_px_ticks = self._pending_markouts.popleft()
+            mk_ticks = side_sign * (mid_ticks - fill_px_ticks)
+            if math.isfinite(mk_ticks):
+                clamped_mk = max(-10.0, min(10.0, mk_ticks))
+                self._own_markout_ewma = 0.85 * self._own_markout_ewma + 0.15 * clamped_mk
+
+        # Self-calibrate spread multiplier from empirical post-fill markout
+        if self._own_markout_ewma < -0.10:
+            self._markout_spread_mult = min(1.75, 1.0 + 0.65 * (-self._own_markout_ewma - 0.10))
+        elif self._own_markout_ewma > 0.25:
+            self._markout_spread_mult = max(0.88, 1.0 - 0.18 * (self._own_markout_ewma - 0.25))
+        else:
+            self._markout_spread_mult = 1.0
+
     def compute_quote(self, snapshot: BookSnapshot, account: AgentAccount) -> Quote:
         sig = self.signals.update(snapshot)
         self.last_signal = sig
+        self._update_closed_loop_calibration(snapshot, sig.mid_ticks, account.inventory)
 
         q = float(account.inventory)
         max_inv = float(max(1, self.limits.max_inventory))
         inv_ratio = q / max_inv
 
-        # 1. Non-linear risk aversion scaling with inventory squared and VPIN toxicity
+        # 1. Non-linear risk aversion scaling with inventory^2, VPIN toxicity, and holding age
+        age_mult = 1.0 + min(0.75, 0.012 * self._inv_hold_steps)
         gamma_eff = max(
             1e-4,
-            self.base_gamma * (1.0 + 1.8 * inv_ratio * inv_ratio) * (1.0 + 2.4 * sig.vpin),
+            self.base_gamma * (1.0 + 1.8 * inv_ratio * inv_ratio) * (1.0 + 2.4 * sig.vpin) * age_mult,
         )
 
         sigma = sig.sigma_ticks
         var = sigma * sigma
 
-        # 2. Avellaneda-Stoikov inventory reservation skew + informed-flow drift lean
+        # 2. Avellaneda-Stoikov inventory reservation skew + probe-resistant drift lean
         inv_skew = q * gamma_eff * var * self.horizon_tau
         max_skew = min(18.0, float(self.limits.max_quote_skew_ticks))
         inv_skew = max(-max_skew, min(max_skew, inv_skew))
 
+        step_vol = sum(tr.qty for tr in snapshot.recent_trades)
+        probe_damp = 0.35 if step_vol <= 2 else 1.0
         drift_lean = (
-            self.skew_coef * (0.55 * sig.ofi_norm + 0.45 * sig.vpin * sig.toxic_direction) * max(1.0, sigma)
+            probe_damp
+            * self.skew_coef
+            * (0.55 * sig.ofi_norm + 0.45 * sig.vpin * sig.toxic_direction)
+            * max(1.0, sigma)
         )
         reservation = sig.fair_ticks - inv_skew + drift_lean
 
-        # 3. Optimal base half-spread
+        # 3. Optimal base half-spread + closed-loop markout calibration
         as_half_spread = (1.0 / gamma_eff) * math.log1p(gamma_eff / max(0.1, sig.kappa)) + 0.5 * gamma_eff * var * self.horizon_tau
-        # Floor spread at volatility-scaled minimum to stay competitive in calm regimes yet safe in vol spikes
         min_vol_spread = max(1.0, 0.72 * sigma)
-        base_half = max(min_vol_spread, as_half_spread)
+        base_half = max(min_vol_spread, as_half_spread) * self._markout_spread_mult
 
-        # Asymmetric directional toxicity protection:
-        # positive toxic_direction => buyers sweeping asks => widen ask & reduce ask size
-        # negative toxic_direction => sellers sweeping bids => widen bid & reduce bid size
+        # Asymmetric directional toxicity protection
         ask_tox = max(0.0, sig.toxic_direction) * (0.45 + 0.75 * sig.vpin)
         bid_tox = max(0.0, -sig.toxic_direction) * (0.45 + 0.75 * sig.vpin)
 
@@ -90,15 +135,31 @@ class AdversarialMM(MarketMakerAgent):
         delta_bid = base_half * tox_mult * (1.0 + self.asym_widen_coef * bid_tox)
         delta_ask = base_half * tox_mult * (1.0 + self.asym_widen_coef * ask_tox)
 
-        # Clamp spreads inside configured bounds
         max_half = 0.5 * float(self.limits.max_spread_ticks)
         delta_bid = min(max_half, delta_bid)
         delta_ask = min(max_half, delta_ask)
 
-        bid_ticks = max(1, int(math.floor(reservation - delta_bid)))
-        ask_ticks = max(bid_ticks + self.limits.min_spread_ticks, int(math.ceil(reservation + delta_ask)))
+        bid_ticks: Optional[int] = max(1, int(math.floor(reservation - delta_bid)))
+        ask_ticks: Optional[int] = max(bid_ticks + self.limits.min_spread_ticks, int(math.ceil(reservation + delta_ask)))
 
-        # 4. Inventory-aware & toxicity-aware quote size shading
+        # 4. Regime-gated BBO queue awareness ("join/step inside in calm, hide behind herd in toxic")
+        bb = snapshot.best_bid_ticks
+        ba = snapshot.best_ask_ticks
+        safe_edge = max(1.0, 0.78 * sigma)
+        if sig.vpin < 0.36 and sigma < 1.35 and self._own_markout_ewma >= -0.05 and bb is not None and ba is not None:
+            if (ba - bb) >= 3:
+                if (reservation - (bb + 1)) >= safe_edge and bid_ticks is not None and bid_ticks < bb + 1:
+                    bid_ticks = bb + 1
+                if ((ba - 1) - reservation) >= safe_edge and ask_ticks is not None and ask_ticks > ba - 1:
+                    ask_ticks = max(bid_ticks + 1 if bid_ticks is not None else 2, ba - 1)
+        elif sig.vpin >= 0.48 and bb is not None and ba is not None:
+            # Hide behind aggressive bots on the threatened side during toxic surges
+            if bid_tox > 0.25 and bid_ticks is not None and bid_ticks >= bb:
+                bid_ticks = max(1, bb - 1)
+            if ask_tox > 0.25 and ask_ticks is not None and ask_ticks <= ba:
+                ask_ticks = max((bid_ticks + 1) if bid_ticks is not None else 2, ba + 1)
+
+        # 5. Inventory-aware & toxicity-aware quote size shading
         inv_scale_bid = max(0.15, 1.0 - max(0.0, inv_ratio))
         inv_scale_ask = max(0.15, 1.0 - max(0.0, -inv_ratio))
 
@@ -108,8 +169,7 @@ class AdversarialMM(MarketMakerAgent):
         bid_qty = max(1, int(round(self.base_qty * inv_scale_bid * tox_scale_bid)))
         ask_qty = max(1, int(round(self.base_qty * inv_scale_ask * tox_scale_ask)))
 
-        # Extreme panic defense: pull the toxic inventory-increasing side completely
-        # when one-sided toxic flow is confirmed and inventory already leans that way.
+        # 6. Panic defense & soft-cap fade
         if sig.vpin >= 0.68 and bid_tox >= 0.50 and account.inventory >= 5:
             bid_ticks = None
             bid_qty = 0
@@ -124,7 +184,6 @@ class AdversarialMM(MarketMakerAgent):
             ask_ticks = None
             ask_qty = 0
 
-        # Inventory soft-cap fade: stop adding to position past 65% of max_inventory during volatile regimes
         if sig.sigma_ticks > 2.2:
             soft_cap = int(0.60 * self.limits.max_inventory)
             if account.inventory >= soft_cap:
@@ -134,7 +193,7 @@ class AdversarialMM(MarketMakerAgent):
                 ask_ticks = None
                 ask_qty = 0
 
-        reason = f"vpin={sig.vpin:.2f},ofi={sig.ofi_norm:+.2f},sig={sigma:.2f}"
+        reason = f"vpin={sig.vpin:.2f},mk={self._own_markout_ewma:+.2f},sig={sigma:.2f}"
         return Quote(
             bid_ticks=bid_ticks,
             bid_qty=bid_qty,

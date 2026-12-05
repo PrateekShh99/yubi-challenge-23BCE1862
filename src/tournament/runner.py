@@ -7,7 +7,15 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 import numpy as np
 
-from src.agents import AdversarialMM, MarketMakerAgent, NaiveSymmetricMM, PennyJumperMM, VanillaASMM
+from src.agents import (
+    AdversarialMM,
+    AggressiveASMM,
+    MarketMakerAgent,
+    NaiveSymmetricMM,
+    PennyJumperMM,
+    PredatoryBaiterMM,
+    VanillaASMM,
+)
 from src.engine.flow import AdversarialFlowEngine
 from src.engine.lob import LimitOrderBook
 from src.engine.types import MarketRegime, OrderType, RiskLimits, Side, SimulationConfig
@@ -66,6 +74,18 @@ def default_agent_factories() -> List[AgentFactory]:
     """Standard tournament lineup: our AdversarialMM vs 3 distinct baselines."""
     return [
         lambda limits: AdversarialMM(agent_id="AdversarialMM", limits=limits),
+        lambda limits: VanillaASMM(agent_id="VanillaASMM", limits=limits),
+        lambda limits: PennyJumperMM(agent_id="PennyJumperMM", limits=limits),
+        lambda limits: NaiveSymmetricMM(agent_id="NaiveSymmetricMM", limits=limits),
+    ]
+
+
+def final_round_factories() -> List[AgentFactory]:
+    """6-agent Live Final Round lineup including aggressive and predatory rivals."""
+    return [
+        lambda limits: AdversarialMM(agent_id="AdversarialMM", limits=limits),
+        lambda limits: AggressiveASMM(agent_id="AggressiveASMM", limits=limits),
+        lambda limits: PredatoryBaiterMM(agent_id="PredatoryBaiterMM", limits=limits),
         lambda limits: VanillaASMM(agent_id="VanillaASMM", limits=limits),
         lambda limits: PennyJumperMM(agent_id="PennyJumperMM", limits=limits),
         lambda limits: NaiveSymmetricMM(agent_id="NaiveSymmetricMM", limits=limits),

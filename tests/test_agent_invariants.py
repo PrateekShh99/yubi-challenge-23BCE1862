@@ -131,3 +131,22 @@ def test_adversarial_mm_property_invariants(mid_ticks, spread, inventory, bid_qt
     assert 0 <= q.ask_qty <= limits.max_order_qty
     if q.bid_ticks is not None and q.ask_ticks is not None:
         assert 1 <= q.bid_ticks < q.ask_ticks
+
+
+def test_closed_loop_markout_calibration_and_queue_behavior() -> None:
+    limits = RiskLimits(max_inventory=100, max_order_qty=15, min_spread_ticks=1)
+    agent = AdversarialMM(agent_id="AdversarialMM", limits=limits)
+    acc = AgentAccount("AdversarialMM", initial_cash=100_000.0, cash=100_000.0, inventory=0)
+
+    # 1. Calm wide market -> queue stepping should tighten inside wide BBO (9997..10003)
+    snap0 = _make_snapshot(timestamp=1, bid_ticks=9997, ask_ticks=10003, bid_qty=10, ask_qty=10, cancels=4)
+    q_calm = agent.on_step(snap0, acc)
+    assert q_calm.bid_ticks is not None and q_calm.ask_ticks is not None
+    assert q_calm.bid_ticks >= 9998 and q_calm.ask_ticks <= 10002
+
+    # 2. Simulate an adverse passive BUY fill of AdversarialMM at 99.98 followed by price drop to 99.50
+    bad_fill = Trade(1, 2, 9998, 99.98, 5, "sniper", "AdversarialMM", Side.SELL, 0.05, -0.01, 100.0)
+    agent.on_step(_make_snapshot(timestamp=2, bid_ticks=9997, ask_ticks=10003, trades=(bad_fill,)), acc)
+    agent.on_step(_make_snapshot(timestamp=8, bid_ticks=9948, ask_ticks=9952), acc)
+    assert agent._own_markout_ewma < -0.10
+    assert agent._markout_spread_mult > 1.0

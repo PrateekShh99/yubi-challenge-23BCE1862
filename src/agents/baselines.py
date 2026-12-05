@@ -115,3 +115,84 @@ class PennyJumperMM(MarketMakerAgent):
             ask_qty=self.base_qty,
             reason="penny_jumper",
         )
+
+
+class AggressiveASMM(MarketMakerAgent):
+    """Competitive rival Avellaneda-Stoikov agent with fast volatility and microprice skew."""
+
+    def __init__(
+        self,
+        agent_id: str = "AggressiveASMM",
+        limits: Optional[RiskLimits] = None,
+        gamma: float = 0.025,
+        kappa: float = 1.35,
+        base_qty: int = 8,
+    ) -> None:
+        super().__init__(agent_id=agent_id, limits=limits or RiskLimits())
+        self.gamma = gamma
+        self.kappa = kappa
+        self.base_qty = base_qty
+        self._prev_mid: Optional[float] = None
+        self._var_fast: float = 1.0
+
+    def compute_quote(self, snapshot: BookSnapshot, account: AgentAccount) -> Quote:
+        tick = max(1e-9, snapshot.tick_size)
+        mid_ticks = snapshot.mid_price / tick
+        micro_ticks = snapshot.microprice / tick
+        if self._prev_mid is not None:
+            ret = mid_ticks - self._prev_mid
+            if math.isfinite(ret):
+                self._var_fast = 0.85 * self._var_fast + 0.15 * min(ret * ret, 900.0)
+        self._prev_mid = mid_ticks
+
+        sigma = max(0.65, math.sqrt(max(0.0, self._var_fast)))
+        fair = 0.5 * mid_ticks + 0.5 * micro_ticks
+        q = float(account.inventory)
+        reservation = fair - max(-15.0, min(15.0, q * self.gamma * sigma * sigma))
+        half_spread = max(1.0, (1.0 / self.gamma) * math.log1p(self.gamma / self.kappa) + 0.5 * self.gamma * sigma * sigma)
+
+        bid_ticks = max(1, int(math.floor(reservation - half_spread)))
+        ask_ticks = max(bid_ticks + 1, int(math.ceil(reservation + half_spread)))
+        return Quote(
+            bid_ticks=bid_ticks,
+            bid_qty=self.base_qty,
+            ask_ticks=ask_ticks,
+            ask_qty=self.base_qty,
+            reason=f"agg_as,sig={sigma:.2f}",
+        )
+
+
+class PredatoryBaiterMM(MarketMakerAgent):
+    """Predatory competitor exploiting L1 book imbalance and widening aggressively on fills."""
+
+    def __init__(
+        self,
+        agent_id: str = "PredatoryBaiterMM",
+        limits: Optional[RiskLimits] = None,
+        base_qty: int = 7,
+    ) -> None:
+        super().__init__(agent_id=agent_id, limits=limits or RiskLimits())
+        self.base_qty = base_qty
+
+    def compute_quote(self, snapshot: BookSnapshot, account: AgentAccount) -> Quote:
+        tick = max(1e-9, snapshot.tick_size)
+        mid_ticks = snapshot.mid_price / tick
+        qb = max(1, snapshot.best_bid_qty)
+        qa = max(1, snapshot.best_ask_qty)
+        imb = (qb - qa) / float(qb + qa)
+
+        # Skew sharply with L1 imbalance and shade away from heavy side
+        lean = 1.6 * imb - 0.08 * float(account.inventory)
+        center = mid_ticks + max(-10.0, min(10.0, lean))
+        bid_ticks = max(1, int(math.floor(center - (1.0 if imb > 0.2 else 2.0))))
+        ask_ticks = max(bid_ticks + 1, int(math.ceil(center + (1.0 if imb < -0.2 else 2.0))))
+
+        bid_qty = max(1, int(round(self.base_qty * (1.2 if imb > 0 else 0.7))))
+        ask_qty = max(1, int(round(self.base_qty * (1.2 if imb < 0 else 0.7))))
+        return Quote(
+            bid_ticks=bid_ticks,
+            bid_qty=bid_qty,
+            ask_ticks=ask_ticks,
+            ask_qty=ask_qty,
+            reason=f"baiter,imb={imb:+.2f}",
+        )

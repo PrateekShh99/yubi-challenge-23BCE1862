@@ -8,7 +8,12 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from src.engine.types import MarketRegime, SimulationConfig
-from src.tournament.runner import TournamentResult, run_tournament
+from src.tournament.runner import (
+    TournamentResult,
+    default_agent_factories,
+    final_round_factories,
+    run_tournament,
+)
 
 app = FastAPI(
     title="Yubi Adversarial Market-Making Tournament",
@@ -23,6 +28,7 @@ class TournamentRequest(BaseModel):
     regime: MarketRegime = MarketRegime.MIXED_ADVERSARIAL
     seed: int = Field(default=42, ge=0, le=1_000_000)
     n_steps: int = Field(default=1500, ge=100, le=20_000)
+    arena: str = Field(default="standard", pattern="^(standard|final_round)$")
 
 
 @app.get("/health")
@@ -35,7 +41,8 @@ def api_run_tournament(req: TournamentRequest) -> dict:
     global _LATEST_RESULT
     try:
         cfg = SimulationConfig(n_steps=req.n_steps, seed=req.seed, regime=req.regime)
-        _LATEST_RESULT = run_tournament(cfg)
+        factories = final_round_factories() if req.arena == "final_round" else default_agent_factories()
+        _LATEST_RESULT = run_tournament(cfg, factories=factories)
         return _LATEST_RESULT.to_dict()
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -97,6 +104,10 @@ def dashboard() -> str:
       <div class="sub">VPIN + OFI Toxicity Defense vs. Competing Algorithmic Market Makers</div>
     </div>
     <div class="controls">
+      <select id="arena">
+        <option value="standard" selected>Standard Arena (4 Agents)</option>
+        <option value="final_round">Final Round (6 Agents)</option>
+      </select>
       <select id="regime">
         <option value="mixed_adversarial" selected>Mixed Adversarial</option>
         <option value="toxic_sniper">Toxic Sniper</option>
@@ -141,6 +152,8 @@ def dashboard() -> str:
 <script>
 const COLORS = {
   AdversarialMM: '#4cc9f0',
+  AggressiveASMM: '#2ec4b6',
+  PredatoryBaiterMM: '#f77f00',
   VanillaASMM: '#ffca3a',
   PennyJumperMM: '#a78bfa',
   NaiveSymmetricMM: '#ff595e'
@@ -235,6 +248,7 @@ function render(data) {
 
 async function runTournament() {
   const payload = {
+    arena: document.getElementById('arena').value,
     regime: document.getElementById('regime').value,
     n_steps: parseInt(document.getElementById('steps').value, 10),
     seed: parseInt(document.getElementById('seed').value, 10)

@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from src.api.app import app
 from src.engine.types import MarketRegime, SimulationConfig
-from src.tournament.runner import run_tournament
+from src.tournament.runner import final_round_factories, run_tournament
 
 
 def test_tournament_deterministic_replay_parity() -> None:
@@ -70,3 +70,29 @@ def test_fastapi_dashboard_and_endpoints() -> None:
     r_ui = client.get("/")
     assert r_ui.status_code == 200
     assert "Yubi Adversarial Market-Making Challenge" in r_ui.text
+
+    r_final = client.post(
+        "/api/tournament/run",
+        json={"arena": "final_round", "regime": "mixed_adversarial", "seed": 42, "n_steps": 300},
+    )
+    assert r_final.status_code == 200
+    assert len(r_final.json()["leaderboard"]) == 6
+
+
+def test_final_round_six_agents_and_fee_tick_generalization() -> None:
+    # Verify 6-agent final round with non-standard tick_size=0.05 and zero maker rebates
+    for tick_size, maker_bps in ((0.05, 0.0), (0.01, -0.2)):
+        res = run_tournament(
+            SimulationConfig(
+                n_steps=600,
+                seed=99,
+                tick_size=tick_size,
+                maker_fee_bps=maker_bps,
+                regime=MarketRegime.MIXED_ADVERSARIAL,
+            ),
+            factories=final_round_factories(),
+        )
+        assert res.invariants.all_passed is True
+        assert len(res.leaderboard) == 6
+        adv = next(m for m in res.leaderboard if m.agent_id == "AdversarialMM")
+        assert adv.latency_p99_us < 1000.0
