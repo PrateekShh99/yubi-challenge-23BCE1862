@@ -1,5 +1,5 @@
 {
-  "schema_version": "3.0",
+  "schema_version": "4.0",
   "train_seeds": [
     0,
     1,
@@ -59,146 +59,152 @@
     "base_gamma": 0.024,
     "horizon_tau": 1.0,
     "base_qty": 8,
-    "tox_widen_coef": 1.65,
+    "tox_widen_coef": 1.35,
     "asym_widen_coef": 2.3,
     "skew_coef": 0.85,
-    "tox_margin": 0.06,
+    "tox_margin": 0.03,
     "barrier_coef": 2.6,
     "compete_max_ticks": 2,
     "vol_lot_scale": 1.25,
-    "kalman_unc_coef": 0.65
+    "kalman_unc_coef": 0.45,
+    "benign_surplus_mult": 1.2,
+    "enable_surplus_lots": true,
+    "enable_tape_gm_anchor": true,
+    "enable_spoof_gate": false,
+    "enable_smooth_compression": true,
+    "enable_reduce_only_immunity": true
   },
   "train_summary": {
     "episodes": 120,
     "invariants_passed": true,
-    "wins": 97,
-    "win_rate_pct": 80.8,
-    "objective_score": 6.003,
+    "wins": 112,
+    "win_rate_pct": 93.3,
+    "objective_score": 11.611,
     "pnl_stats": {
-      "mean": 3.51,
-      "ci_low": 2.535,
-      "ci_high": 4.486,
-      "cvar_5pct": -8.048
+      "mean": 6.204,
+      "ci_low": 5.123,
+      "ci_high": 7.292,
+      "cvar_5pct": -7.76
     },
-    "mean_sharpe": 2.306,
-    "worst_drawdown": 10.59,
-    "mean_uptime_pct": 90.03,
-    "mean_as_cost": -2.19,
+    "mean_sharpe": 4.226,
+    "worst_drawdown": 9.99,
+    "mean_uptime_pct": 90.69,
+    "mean_as_cost": -3.02,
     "delta_vs_phase2_ci": {
-      "mean": 5.199,
-      "ci_low": 4.479,
-      "ci_high": 5.934,
-      "cvar_5pct": -2.797
+      "mean": 8.427,
+      "ci_low": 7.623,
+      "ci_high": 9.249,
+      "cvar_5pct": -2.642
     },
     "delta_vs_kalman_ci": {
-      "mean": 20.835,
-      "ci_low": 17.078,
-      "ci_high": 25.302,
-      "cvar_5pct": 1.783
+      "mean": 22.546,
+      "ci_low": 19.853,
+      "ci_high": 25.664,
+      "cvar_5pct": 4.268
     },
     "by_regime": {
       "balanced": {
-        "phase3_mean_pnl": 7.99,
-        "phase2_mean_pnl": 1.17,
-        "kalman_mean_pnl": -11.27,
-        "delta_vs_phase2": 6.81
+        "phase3_mean_pnl": 11.66,
+        "phase2_mean_pnl": 0.5,
+        "kalman_mean_pnl": -10.22,
+        "delta_vs_phase2": 11.16
       },
       "high_volatility": {
-        "phase3_mean_pnl": -4.95,
-        "phase2_mean_pnl": -5.34,
-        "kalman_mean_pnl": -14.88,
-        "delta_vs_phase2": 0.38
+        "phase3_mean_pnl": -3.08,
+        "phase2_mean_pnl": -5.03,
+        "kalman_mean_pnl": -15.45,
+        "delta_vs_phase2": 1.95
       },
       "toxic_sniper": {
-        "phase3_mean_pnl": 5.76,
-        "phase2_mean_pnl": -0.82,
-        "kalman_mean_pnl": -13.47,
-        "delta_vs_phase2": 6.58
+        "phase3_mean_pnl": 10.43,
+        "phase2_mean_pnl": -0.24,
+        "kalman_mean_pnl": -13.88,
+        "delta_vs_phase2": 10.67
       },
       "flash_crash": {
-        "phase3_mean_pnl": 2.94,
-        "phase2_mean_pnl": -2.86,
-        "kalman_mean_pnl": -9.89,
-        "delta_vs_phase2": 5.79
+        "phase3_mean_pnl": 4.09,
+        "phase2_mean_pnl": -3.27,
+        "kalman_mean_pnl": -11.44,
+        "delta_vs_phase2": 7.35
       },
       "quote_stuffing": {
-        "phase3_mean_pnl": 6.91,
-        "phase2_mean_pnl": -0.15,
-        "kalman_mean_pnl": -13.59,
-        "delta_vs_phase2": 7.06
+        "phase3_mean_pnl": 9.82,
+        "phase2_mean_pnl": -1.12,
+        "kalman_mean_pnl": -14.88,
+        "delta_vs_phase2": 10.94
       },
       "mixed_adversarial": {
-        "phase3_mean_pnl": 2.42,
-        "phase2_mean_pnl": -2.14,
-        "kalman_mean_pnl": -40.85,
-        "delta_vs_phase2": 4.56
+        "phase3_mean_pnl": 4.31,
+        "phase2_mean_pnl": -4.19,
+        "kalman_mean_pnl": -32.19,
+        "delta_vs_phase2": 8.5
       }
     }
   },
   "heldout_summary": {
     "episodes": 180,
     "invariants_passed": true,
-    "wins": 147,
-    "win_rate_pct": 81.7,
-    "objective_score": 8.573,
+    "wins": 172,
+    "win_rate_pct": 95.6,
+    "objective_score": 15.12,
     "pnl_stats": {
-      "mean": 5.372,
-      "ci_low": 4.343,
-      "ci_high": 6.48,
-      "cvar_5pct": -11.634
+      "mean": 8.773,
+      "ci_low": 7.727,
+      "ci_high": 9.833,
+      "cvar_5pct": -9.957
     },
-    "mean_sharpe": 3.065,
-    "worst_drawdown": 13.97,
-    "mean_uptime_pct": 91.18,
-    "mean_as_cost": -3.42,
+    "mean_sharpe": 5.028,
+    "worst_drawdown": 18.15,
+    "mean_uptime_pct": 91.13,
+    "mean_as_cost": -5.01,
     "delta_vs_phase2_ci": {
-      "mean": 7.103,
-      "ci_low": 6.303,
-      "ci_high": 7.819,
-      "cvar_5pct": -3.167
+      "mean": 11.133,
+      "ci_low": 10.33,
+      "ci_high": 11.879,
+      "cvar_5pct": -1.537
     },
     "delta_vs_kalman_ci": {
-      "mean": 22.898,
-      "ci_low": 20.047,
-      "ci_high": 26.708,
-      "cvar_5pct": 1.269
+      "mean": 30.372,
+      "ci_low": 26.21,
+      "ci_high": 35.905,
+      "cvar_5pct": 2.773
     },
     "by_regime": {
       "balanced": {
-        "phase3_mean_pnl": 11.36,
-        "phase2_mean_pnl": 1.7,
-        "kalman_mean_pnl": -11.01,
-        "delta_vs_phase2": 9.66
+        "phase3_mean_pnl": 14.4,
+        "phase2_mean_pnl": 1.19,
+        "kalman_mean_pnl": -11.34,
+        "delta_vs_phase2": 13.21
       },
       "high_volatility": {
-        "phase3_mean_pnl": -5.87,
-        "phase2_mean_pnl": -6.66,
-        "kalman_mean_pnl": -16.25,
-        "delta_vs_phase2": 0.8
+        "phase3_mean_pnl": -4.02,
+        "phase2_mean_pnl": -7.08,
+        "kalman_mean_pnl": -18.05,
+        "delta_vs_phase2": 3.06
       },
       "toxic_sniper": {
-        "phase3_mean_pnl": 10.02,
-        "phase2_mean_pnl": -1.03,
-        "kalman_mean_pnl": -17.64,
-        "delta_vs_phase2": 11.06
+        "phase3_mean_pnl": 14.17,
+        "phase2_mean_pnl": -1.19,
+        "kalman_mean_pnl": -18.72,
+        "delta_vs_phase2": 15.36
       },
       "flash_crash": {
-        "phase3_mean_pnl": 3.12,
-        "phase2_mean_pnl": -2.35,
-        "kalman_mean_pnl": -12.61,
-        "delta_vs_phase2": 5.47
+        "phase3_mean_pnl": 7.03,
+        "phase2_mean_pnl": -3.16,
+        "kalman_mean_pnl": -20.99,
+        "delta_vs_phase2": 10.19
       },
       "quote_stuffing": {
-        "phase3_mean_pnl": 8.45,
-        "phase2_mean_pnl": 0.16,
-        "kalman_mean_pnl": -16.76,
-        "delta_vs_phase2": 8.3
+        "phase3_mean_pnl": 13.25,
+        "phase2_mean_pnl": -0.44,
+        "kalman_mean_pnl": -16.16,
+        "delta_vs_phase2": 13.69
       },
       "mixed_adversarial": {
-        "phase3_mean_pnl": 5.14,
-        "phase2_mean_pnl": -2.2,
-        "kalman_mean_pnl": -30.89,
-        "delta_vs_phase2": 7.34
+        "phase3_mean_pnl": 7.81,
+        "phase2_mean_pnl": -3.48,
+        "kalman_mean_pnl": -44.33,
+        "delta_vs_phase2": 11.28
       }
     }
   },

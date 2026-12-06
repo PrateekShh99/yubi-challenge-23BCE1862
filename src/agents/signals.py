@@ -45,6 +45,11 @@ class SignalState:
     kappa: float
     arrival_a: float
     cancel_spike_ratio: float
+    step_trade_vol: float = 0.0
+    trade_vwap_ticks: float = 0.0
+    book_vs_trade_div: float = 0.0
+    ex_best_bid_ticks: Optional[int] = None
+    ex_best_ask_ticks: Optional[int] = None
 
 
 class _RollingMedianClipper:
@@ -532,8 +537,13 @@ class MicrostructureSignalEngine:
         # 5. Trade tape: OFI, VPIN, Bivariate Hawkes, Sign Autocorrelation & Signed Kyle Lambda
         step_buy = 0.0
         step_sell = 0.0
+        trade_pq = 0.0
         for tr in snapshot.recent_trades:
             q = float(max(0, tr.qty))
+            if q > 0.0:
+                px_t = float(tr.price_ticks) if tr.price_ticks > 0 else (tr.price / tick)
+                if math.isfinite(px_t) and px_t > 0.0:
+                    trade_pq += px_t * q
             if tr.aggressor_side is Side.BUY:
                 step_buy += q
                 sgn = 1
@@ -549,6 +559,11 @@ class MicrostructureSignalEngine:
 
         signed_vol = step_buy - step_sell
         total_vol = step_buy + step_sell
+        if total_vol > 0.0 and trade_pq > 0.0:
+            raw_vwap = trade_pq / total_vol
+            trade_vwap = max(raw_mid - 60.0, min(raw_mid + 60.0, raw_vwap))
+        else:
+            trade_vwap = raw_mid
 
         self._ofi_ewma = (1.0 - self.alpha_ofi) * self._ofi_ewma + self.alpha_ofi * signed_vol
         self._vol_ewma = (1.0 - self.alpha_ofi) * self._vol_ewma + self.alpha_ofi * max(1.0, total_vol)
@@ -658,6 +673,11 @@ class MicrostructureSignalEngine:
             kappa=arr_k,
             arrival_a=arr_a,
             cancel_spike_ratio=cancel_spike_ratio,
+            step_trade_vol=total_vol,
+            trade_vwap_ticks=trade_vwap,
+            book_vs_trade_div=abs(cki_ofi_norm - ofi_norm),
+            ex_best_bid_ticks=ex_bids[0][0] if ex_bids else None,
+            ex_best_ask_ticks=ex_asks[0][0] if ex_asks else None,
         )
         self._last_state = state
         return state

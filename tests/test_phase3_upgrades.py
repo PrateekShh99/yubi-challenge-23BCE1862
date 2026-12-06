@@ -470,3 +470,29 @@ def test_calibrated_config_loader_fallback_and_override(tmp_path) -> None:
     ag = AdversarialMM(config_path=cfg_file, base_gamma=0.055)
     assert ag.base_gamma == 0.055 and ag.tox_margin == 0.09
 
+
+def test_phase4_toggles_gm_shift_spoof_div_and_unwind_immunity() -> None:
+    # Verify SignalState computes ex-own touch, trade VWAP, and book-vs-trade divergence
+    eng = MicrostructureSignalEngine()
+    tr = (Trade(1, 1, 10_004, 100.04, 10, "t", "m", Side.BUY, 0.0, 0.0, 100.04),)
+    st = eng.update(_snap(ts=1, bb=9999, ba=10001, bq=10, aq=10, trades=tr), own_bid_ticks=9999, own_bid_qty=4)
+    assert st.ex_best_bid_ticks == 9999 and st.ex_best_ask_ticks == 10001
+    assert st.step_trade_vol == 10.0 and abs(st.trade_vwap_ticks - 10_004.0) < 1e-6
+    assert st.book_vs_trade_div >= 0.0
+
+    # Verify Glosten-Milgrom own-fill offset responds directionally when buyer aggressors lift our ask
+    ag = AdversarialMM(load_calibrated=False, enable_tape_gm_anchor=True)
+    acc_long = AgentAccount("AdversarialMM", 100_000.0, 100_000.0, inventory=12)
+    ask_hit = (Trade(2, 2, 10_002, 100.02, 6, "t", "AdversarialMM", Side.BUY, 0.0, 0.0, 100.02),)
+    q_gm = ag.compute_quote(_snap(ts=2, bb=9999, ba=10001, bq=10, aq=10, trades=ask_hit), acc_long)
+    assert ag._gm_fill_offset > 0.0
+    assert q_gm.ask_ticks is not None and q_gm.ask_qty > 0
+
+    # Verify reduce-only immunity keeps unwinding ask active under extreme bid/ask toxicity
+    acc_unwind = AgentAccount("AdversarialMM", 100_000.0, 100_000.0, inventory=20)
+    ag_imm = AdversarialMM(load_calibrated=False, enable_reduce_only_immunity=True)
+    heavy_buys = tuple(Trade(10 + i, 10 + i, 10_010, 100.10, 12, "t", "m", Side.BUY, 0.0, 0.0, 100.10) for i in range(5))
+    q_imm = ag_imm.on_step(_snap(ts=10, bb=10_000, ba=10_002, bq=10, aq=10, trades=heavy_buys), acc_unwind)
+    assert q_imm.ask_ticks is not None and q_imm.ask_qty >= 5
+
+

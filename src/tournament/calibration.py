@@ -257,6 +257,7 @@ def calibrate_and_evaluate(
         ("barrier_coef", (2.0, 2.6, 3.4)),
         ("vol_lot_scale", (1.05, 1.25, 1.45)),
         ("kalman_unc_coef", (0.25, 0.45, 0.65)),
+        ("benign_surplus_mult", (1.20, 1.35, 1.50)),
     ]
 
     for key, candidates in search_grid:
@@ -285,7 +286,7 @@ def calibrate_and_evaluate(
     )
 
     payload: Dict[str, Any] = {
-        "schema_version": "3.0",
+        "schema_version": "4.0",
         "train_seeds": list(train_seeds),
         "heldout_seeds": list(heldout_seeds),
         "steps_per_episode": heldout_steps,
